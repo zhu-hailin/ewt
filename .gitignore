@@ -1,0 +1,19 @@
+# Gradle / IntelliJ Platform
+.gradle/
+.kotlin/
+build/
+.intellijPlatform/
+
+# Local IDE metadata
+.idea/
+*.iml
+out/
+
+# OS
+Thumbs.db
+.DS_Store
+
+# Local artifacts / scratch
+backup/
+dist/
+sample-project/

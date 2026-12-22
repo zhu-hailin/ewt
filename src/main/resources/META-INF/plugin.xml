@@ -1,0 +1,32 @@
+<idea-plugin>
+    <id>dev.ewt.embedded-windows-terminal</id>
+    <name>Embedded Windows Terminal</name>
+    <vendor>EWT</vendor>
+
+    <description><![CDATA[
+        <p>Embeds a real Windows Terminal window inside an IntelliJ IDEA tool window.</p>
+        <p>在 IntelliJ IDEA 右侧工具窗口中嵌入真正的 Windows Terminal，保留 Windows Terminal 的原生渲染与用户配置。</p>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <resource-bundle>messages.EmbeddedTerminalBundle</resource-bundle>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow id="Embedded Windows Terminal"
+                    anchor="right"
+                    icon="/icons/embeddedTerminal.svg"
+                    factoryClass="dev.ewt.terminal.EmbeddedTerminalToolWindowFactory"/>
+
+        <fileEditorProvider implementation="dev.ewt.terminal.TerminalFileEditorProvider"/>
+    </extensions>
+
+    <actions>
+        <action id="Ewt.DockTerminalToSidebar"
+                class="dev.ewt.terminal.DockTerminalToSidebarAction"
+                text="拆分到右侧栏（嵌入终端）"
+                description="将该终端会话停靠回右侧 Embedded Windows Terminal 工具窗口，恢复为嵌入终端">
+            <add-to-group group-id="EditorTabPopupMenu" anchor="first"/>
+        </action>
+    </actions>
+</idea-plugin>

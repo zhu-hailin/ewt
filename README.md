@@ -1,0 +1,44 @@
+# Embedded Windows Terminal
+
+在 IntelliJ IDEA 右侧工具窗口中原生嵌入真正的 Windows Terminal —— 基于 Win32 `SetParent` 嵌入原生窗口，不是 xterm.js、不是截图流。
+
+![Embedded Windows Terminal](docs/screenshot.png)
+
+## 功能
+
+- **原生嵌入**：把真正的 Windows Terminal 窗口嵌入 IDEA 工具窗口，保留 WT 的字体、配色和渲染；默认打开 PowerShell 7 会话
+- **多会话标签**：新建 / 切换 / 关闭会话，支持 PowerShell、Codex、Claude、OpenCode（终端版 CLI）
+- **新建会话分段按钮**：标题栏「新建会话」下拉菜单显示官方智能体图标，并跨重启记住上次选择
+- **编辑器标签页**：双击会话标签或右键在编辑器标签页中打开，支持 IDEA 原生拆分 / 关闭；右键菜单「拆分到右侧栏（嵌入终端）」可停靠回右侧栏
+- **中文输入法**：通过 `AttachThreadInput` + 聚焦 Windows Terminal InputSite 支持微软拼音等 TSF 输入法
+- **外观**：四周等宽留白、四角圆角的终端卡片，隐藏 WT 自带的滚动条，新建/关闭会话不会导致整个 IDE 闪烁
+
+## 环境要求
+
+- Windows 11
+- IntelliJ IDEA 2026.3（build 263）
+- Windows Terminal（已安装 `wt.exe`）
+
+## 构建
+
+```powershell
+$env:JAVA_HOME = 'C:\Program Files\JetBrains\IntelliJ IDEA Community Edition 2025.1.3\jbr'
+.\gradlew.bat buildPlugin
+```
+
+产物：`build\distributions\embedded-windows-terminal-0.1.0.zip`
+
+`build.gradle.kts` 默认使用本机已安装的 IDEA 目录，可通过 `-PideaLocalPath="<IDEA 安装目录>"` 指定其他路径。
+
+## 安装
+
+IDEA → `Settings` → `Plugins` → 齿轮菜单 → `Install Plugin from Disk...` → 选择构建出的 ZIP，重启 IDEA 即可在右侧工具栏看到 `Embedded Windows Terminal`。
+
+## 说明
+
+- 仅支持 Windows 平台
+- 适配版本：IntelliJ IDEA 2026.3.1、Windows Terminal 1.25.3521.0
+
+## License
+
+[MIT](LICENSE)
