@@ -39,6 +39,16 @@ IDEA → `Settings` → `Plugins` → 齿轮菜单 → `Install Plugin from Disk
 - 仅支持 Windows 平台
 - 适配版本：IntelliJ IDEA 2026.3.1、Windows Terminal 1.25.3521.0
 
+## 自动发布（维护者）
+
+1. 在 JetBrains Marketplace 创建插件并生成 `PUBLISH_TOKEN`，添加到 GitHub 仓库 `Settings → Secrets and variables → Actions`（名称 `PUBLISH_TOKEN`）。
+2. 递增 `build.gradle.kts` 中的 `version`，提交并推送 tag：
+   ```powershell
+   git tag v0.1.1
+   git push origin v0.1.1
+   ```
+3. GitHub Actions 会自动构建插件、发布到 JetBrains Marketplace，并创建附带 ZIP 的 GitHub Release。
+
 ## License
 
 [MIT](LICENSE)
