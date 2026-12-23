@@ -8,6 +8,10 @@ import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinNT
 import com.sun.jna.platform.win32.WinUser
 import dev.ewt.terminal.win32.Win32
+import java.awt.AWTEvent
+import java.awt.Toolkit
+import java.awt.event.AWTEventListener
+import java.awt.event.MouseEvent
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -37,20 +41,33 @@ object TerminalFocusWatcher {
     @Volatile
     private var hookHandle: WinNT.HANDLE? = null
 
+    // Swing 可能仍认为编辑器已聚焦，重复点击同一编辑器时不会再收到 focusGained。
+    // 使用实际 AWT 按下事件，避免快速点击落在两次鼠标采样之间。
+    private val ideaPress = AWTEventListener { event ->
+        if (event is MouseEvent && event.id == MouseEvent.MOUSE_PRESSED && event.button == MouseEvent.BUTTON1) {
+            val root = Win32.foregroundWindow()
+            if (root != 0L && Win32.windowAtPointer() == root) {
+                val focus = Win32.foregroundFocus()
+                sessions.forEach { (wt, session) ->
+                    session.onIdeaPress(root, Win32.isDescendantOf(focus, wt))
+                }
+            }
+        }
+    }
+
+    @Synchronized
     fun register(wtHwnd: Long, session: TerminalSession) {
         if (wtHwnd == 0L) return
+        if (sessions.isEmpty()) Toolkit.getDefaultToolkit().addAWTEventListener(ideaPress, AWTEvent.MOUSE_EVENT_MASK)
         sessions[wtHwnd] = session
         ensureStarted()
     }
 
+    @Synchronized
     fun unregister(wtHwnd: Long) {
-        if (wtHwnd == 0L) return
-        val removed = sessions.remove(wtHwnd)
-        if (removed != null) {
-            synchronized(this) {
-                if (activeSession === removed) activeSession = null
-            }
-        }
+        val removed = sessions.remove(wtHwnd) ?: return
+        if (activeSession === removed) activeSession = null
+        if (sessions.isEmpty()) Toolkit.getDefaultToolkit().removeAWTEventListener(ideaPress)
     }
 
     @Synchronized

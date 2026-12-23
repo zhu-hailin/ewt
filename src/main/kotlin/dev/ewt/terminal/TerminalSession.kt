@@ -282,6 +282,22 @@ class TerminalSession(
         }
     }
 
+    // IDEA 编辑器是轻量级组件，原生键盘目标是所属 AWT 顶层窗口。
+    internal fun onIdeaPress(root: Long, ownsFocus: Boolean) {
+        if (closed || Win32.rootAncestor(hostHwnd) != root) return
+        val version = focusVersion.incrementAndGet()
+        if (!ownsFocus) return
+        val wt = windowHwnd
+        submit("idea-press") {
+            fun current() = !closed && version == focusVersion.get() && windowHwnd == wt &&
+                Win32.foregroundWindow() == root && Win32.rootAncestor(wt) == root &&
+                Win32.isDescendantOf(Win32.foregroundFocus(), wt)
+            if (!current() || !Win32.isExpectedTerminalWindow(wt, windowPid, titleToken)) return@submit
+            val ok = Win32.focusOnQueue(Win32.threadIdOfWindow(root), root, ::current)
+            if (!ok && current()) log.warn("EWT failed to return keyboard focus to IDEA: wt=$wt root=$root")
+        }
+    }
+
     // 跨进程点击直接交给当前 InputSite。不要先让 Canvas 抢焦点，也不等待 AWT 回调。
     internal fun onNativePress(serial: Long) {
         val version = focusVersion.incrementAndGet()
@@ -296,7 +312,8 @@ class TerminalSession(
             if (!current()) return@submit
             val ok = repairTerminalFocus {
                 val focus = Win32.foregroundFocus()
-                current() && (focus == before || focus == host || Win32.isDescendantOf(focus, wt))
+                current() && (focus == before || focus == host || Win32.isDescendantOf(focus, wt) ||
+                    ((focus == 0L || focus == Win32.rootAncestor(host)) && Win32.isDescendantOf(Win32.windowAtPointer(), wt)))
             }
             if (!ok && current()) {
                 log.info("EWT native click focus failed: wt=$wt host=$host before=$before " +
@@ -323,8 +340,9 @@ class TerminalSession(
 
     fun requestFocusRepair() {
         if (closed) return
+        val version = focusVersion.get()
         submit("focus-repair") {
-            repairTerminalFocus { Win32.isDescendantOf(Win32.foregroundFocus(), windowHwnd) }
+            repairTerminalFocus { version == focusVersion.get() && Win32.isDescendantOf(Win32.foregroundFocus(), windowHwnd) }
         }
     }
 
@@ -553,7 +571,7 @@ class TerminalSession(
             log.info("EWT TSF bridge attached: $pair")
         }
         if (Win32.foregroundFocus() == site) return true
-        return valid() && Win32.focusInputSite(pair, site, ::valid)
+        return valid() && Win32.focusOnQueue(pair.idea, site, ::valid)
     }
 
     internal fun hasInputFocus(): Boolean {

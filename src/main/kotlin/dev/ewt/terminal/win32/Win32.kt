@@ -346,6 +346,11 @@ object Win32 {
         }
         // 首次嵌入即套用圆角裁剪，避免方形 WT 窗口盖住 Canvas 的圆角；同时裁掉右侧滚动条列。
         shapeWtVisible(wtHwnd)
+        // SetParent 后 WT 有时仍是前台顶层窗口。消除首次点击才切换前台、清空焦点的间隙。
+        val root = rootAncestor(hostHwnd)
+        if (root != null && foregroundWindow() == wtHwnd) {
+            User32.INSTANCE.SetForegroundWindow(hwnd(root))
+        }
     }
 
     // ---------------------------------------------------------------------
@@ -614,18 +619,18 @@ object Win32 {
     fun visible(wt: Long) = User32.INSTANCE.IsWindowVisible(hwnd(wt))
 
     // 只临时接入调用线程。禁止前置 IDEA 或用后台保存的焦点覆盖新的用户操作。
-    fun focusInputSite(pair: InputBridge, site: Long, stillWanted: () -> Boolean): Boolean {
+    fun focusOnQueue(ideaThread: Long, target: Long, stillWanted: () -> Boolean): Boolean {
         val caller = Kernel32.INSTANCE.GetCurrentThreadId().toLong()
         // AttachThreadInput 要求两端都已创建消息队列。
         User32.INSTANCE.PeekMessage(WinUser.MSG(), null, 0, 0, 0)
-        if (!attachInputQueue(caller, pair.idea, true)) return false
+        if (!attachInputQueue(caller, ideaThread, true)) return false
         try {
             if (!stillWanted()) return false
-            User32.INSTANCE.SetFocus(hwnd(site))
+            User32.INSTANCE.SetFocus(hwnd(target))
         } finally {
-            attachInputQueue(caller, pair.idea, false)
+            attachInputQueue(caller, ideaThread, false)
         }
-        return foregroundFocus() == site
+        return foregroundFocus() == target
     }
 
     /** 桌面上的顶层窗口 + 所有后代窗口中，属于指定进程的 CASCADIA 窗口数量（用于安全清理判断）。 */
