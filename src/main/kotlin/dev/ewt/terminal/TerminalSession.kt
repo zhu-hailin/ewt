@@ -5,7 +5,6 @@ import com.intellij.openapi.diagnostic.logger
 import com.sun.jna.platform.win32.Advapi32Util
 import com.sun.jna.platform.win32.WinReg
 import dev.ewt.terminal.win32.Win32
-import java.awt.EventQueue
 import java.awt.KeyboardFocusManager
 import java.nio.file.Files
 import java.nio.file.Path
@@ -283,19 +282,26 @@ class TerminalSession(
         }
     }
 
-    // WT 点击可能根本不产生焦点事件。先让 AWT 知道已离开编辑器，再由 Canvas
-    // focusGained 交给当前 InputSite。Canvas 已有焦点或请求被拒绝时直接走原生路径。
+    // 跨进程点击直接交给当前 InputSite。不要先让 Canvas 抢焦点，也不等待 AWT 回调。
     internal fun onNativePress(serial: Long) {
-        val host = hostHwnd
+        val version = focusVersion.incrementAndGet()
         val wt = windowHwnd
-        val version = focusVersion.get()
-        EventQueue.invokeLater {
-            if (serial != TerminalFocusWatcher.pressSerial || version != focusVersion.get() ||
-                !isAliveForInput || hostHwnd != host || windowHwnd != wt ||
-                !Win32.visible(wt) || Win32.parentOf(wt) != host ||
-                Win32.rootAncestor(host) != Win32.foregroundWindow() ||
-                !Win32.isDescendantOf(Win32.windowAtPointer(), wt)) return@invokeLater
-            if (!TerminalCanvas.focusHost(host)) requestFocusFromHost()
+        val host = hostHwnd
+        val before = Win32.foregroundFocus()
+        val started = System.nanoTime()
+        submit("native-press") {
+            fun current() = serial == TerminalFocusWatcher.pressSerial && version == focusVersion.get() &&
+                host == hostHwnd && wt == windowHwnd && isAliveForInput &&
+                System.nanoTime() - started < 250_000_000L
+            if (!current()) return@submit
+            val ok = repairTerminalFocus {
+                val focus = Win32.foregroundFocus()
+                current() && (focus == before || focus == host || Win32.isDescendantOf(focus, wt))
+            }
+            if (!ok && current()) {
+                log.info("EWT native click focus failed: wt=$wt host=$host before=$before " +
+                    "after=${Win32.foregroundFocus()} foreground=${Win32.foregroundWindow()} attached=${bridge != null}")
+            }
         }
     }
 
@@ -303,13 +309,12 @@ class TerminalSession(
     fun requestFocusFromHost() {
         if (closed) return
         val version = focusVersion.incrementAndGet()
-        val press = TerminalFocusWatcher.pressSerial
         val owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
         val before = Win32.foregroundFocus()
         submit("focus") {
             repairTerminalFocus {
                 val current = Win32.foregroundFocus()
-                press == TerminalFocusWatcher.pressSerial && version == focusVersion.get() &&
+                version == focusVersion.get() &&
                     owner === KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner &&
                     (current == before || Win32.isDescendantOf(current, windowHwnd))
             }
@@ -530,8 +535,11 @@ class TerminalSession(
         if (!isAliveForInput || !Win32.isExpectedTerminalWindow(wt, windowPid, titleToken)) return false
         val root = Win32.rootAncestor(host) ?: return false
         val site = Win32.findInputSite(wt) ?: return false
-        fun valid() = isAliveForInput && hostHwnd == host && Win32.parentOf(wt) == host &&
-            Win32.visible(wt) && Win32.foregroundWindow() == root && wanted()
+        fun valid(): Boolean {
+            if (!isAliveForInput || hostHwnd != host || Win32.parentOf(wt) != host || !Win32.visible(wt)) return false
+            val foreground = Win32.foregroundWindow()
+            return (foreground == root || foreground == wt) && wanted()
+        }
         if (!valid()) return false
         val pair = Win32.InputBridge(Win32.threadIdOfWindow(root), Win32.threadIdOfWindow(site))
         if (bridge != pair) {

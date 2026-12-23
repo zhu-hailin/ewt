@@ -116,7 +116,7 @@ object TerminalFocusWatcher {
     internal fun onPrimaryPress() {
         val serial = ++pressSerial
         val foreground = Win32.foregroundWindow()
-        if (foreground == 0L || sessions.keys.none { Win32.rootAncestor(it) == foreground }) return
+        if (foreground == 0L || sessions.keys.none { it == foreground || Win32.rootAncestor(it) == foreground }) return
         val hit = Win32.windowAtPointer()
         sessions.entries.firstOrNull { (wt, session) ->
             session.isAliveForInput && Win32.visible(wt) && Win32.isDescendantOf(hit, wt)

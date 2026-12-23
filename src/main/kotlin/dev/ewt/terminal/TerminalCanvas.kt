@@ -18,17 +18,6 @@ import java.awt.event.FocusEvent
  * JBR 25 不再向插件公开 Component.getPeer()，因此通过 addNotify 前后当前进程 SunAwtCanvas 集合差定位 HWND。
  */
 class TerminalCanvas(private val listener: Listener) : Canvas() {
-    companion object {
-        // 仅 EDT 访问。拆分、停靠或重建 peer 后，旧 HWND 不再对应可聚焦的组件。
-        private val hosts = mutableMapOf<Long, TerminalCanvas>()
-
-        internal fun focusHost(hwnd: Long): Boolean {
-            val canvas = hosts[hwnd] ?: return false
-            if (!canvas.isShowing || canvas.isFocusOwner) return false
-            return canvas.requestFocusInWindow()
-        }
-    }
-
     interface Listener {
         fun onTerminalCanvasAvailable(hwnd: Long)
         fun onTerminalCanvasResized()
@@ -80,7 +69,6 @@ class TerminalCanvas(private val listener: Listener) : Canvas() {
         }
         log.info("EWT shared AWT Canvas peer resolved: hwnd=0x${java.lang.Long.toHexString(hwnd)}")
         canvasHwnd = hwnd
-        hosts[hwnd] = this
         // 把宿主 Canvas 本身裁剪为四角圆角卡片；WT 子窗口作为子窗口被同一形状裁剪，
         // 四角缺口露出下方工具窗口/编辑器背景，形成统一的圆角卡片外观。
         Win32.shapeRounded(hwnd)
@@ -91,7 +79,6 @@ class TerminalCanvas(private val listener: Listener) : Canvas() {
         val hwnd = canvasHwnd
         canvasHwnd = 0L
         if (hwnd != 0L) {
-            hosts.remove(hwnd, this)
             try {
                 listener.onTerminalCanvasDetaching(hwnd)
             } catch (t: Throwable) {
