@@ -1,6 +1,7 @@
 package dev.ewt.terminal
 
 import com.intellij.openapi.Disposable
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
 import com.sun.jna.platform.win32.Advapi32Util
 import com.sun.jna.platform.win32.WinReg
@@ -99,10 +100,14 @@ class TerminalSession(
     @Volatile
     private var parked = false
 
-    // 以下三个字段只在单线程 executor 上读写。
+    // 以下字段只在单线程 executor 上读写（bridgeAttached 另由光标守护线程读取，故 volatile）。
+    @Volatile
     private var bridgeAttached = false
     private var attachedIdeaThread = 0L
     private var attachedInputThread = 0L
+
+    /** 挂接状态版本号：用于让断开挂接后的焦点恢复只对仍然有效的状态生效。 */
+    private val bridgeGeneration = AtomicLong(0)
 
     private val resizeVersion = AtomicLong(0)
     private val resizeScheduled = AtomicBoolean(false)
@@ -265,7 +270,8 @@ class TerminalSession(
      * 仅在会话处于激活嵌入状态时补发 WM_ACTIVATE；返回是否已发送。
      */
     fun restoreMouseCursor(): Boolean {
-        if (closed || !embedded || parked || !active) return false
+        // 只在终端真正持有键盘输入挂接（即用户正在终端里操作）时补发；在编辑器打字时不去打扰 WT。
+        if (closed || !embedded || parked || !active || !bridgeAttached) return false
         val wt = windowHwnd
         if (wt == 0L || !Win32.isExpectedTerminalWindow(wt, windowPid, titleToken)) return false
         return Win32.postWindowActivated(wt)
@@ -531,6 +537,7 @@ class TerminalSession(
         }
         if (!bridgeAttached) {
             bridgeAttached = true
+            bridgeGeneration.incrementAndGet()
             attachedIdeaThread = result.ideaThread
             attachedInputThread = result.inputThread
             log.info(
@@ -546,12 +553,30 @@ class TerminalSession(
     private fun detachFocusBridge() {
         if (!bridgeAttached) return
         bridgeAttached = false
+        val generation = bridgeGeneration.incrementAndGet()
         val ideaThread = attachedIdeaThread
         val inputThread = attachedInputThread
         attachedIdeaThread = 0L
         attachedInputThread = 0L
+        // 断开前记下 IDEA UI 线程当前的焦点窗口（通常是刚被点击的编辑器/对话框）。
+        val ideaFocusBefore = if (ideaThread != 0L) Win32.focusedWindowOfThread(ideaThread) else 0L
         val ok = Win32.detachFocusBridge(ideaThread, inputThread)
         log.info("EWT focus bridge detached: ok=$ok")
+        // AttachThreadInput(false) 会清空共享输入队列的键盘焦点。如果焦点已经回到 IDEA 自己的窗口，
+        // 必须立刻恢复，否则切回编辑器后无法输入；在 EDT（即 IDEA UI 线程）上 SetFocus 即可恢复。
+        if (ok && ideaThread != 0L && ideaFocusBefore != 0L &&
+            Win32.threadIdOfWindow(ideaFocusBefore) == ideaThread
+        ) {
+            try {
+                ApplicationManager.getApplication().invokeLater {
+                    if (closed || bridgeAttached || bridgeGeneration.get() != generation) return@invokeLater
+                    if (Win32.restoreFocusIfLost(ideaThread, ideaFocusBefore)) {
+                        log.info("EWT IDEA keyboard focus restored after detaching WT input bridge")
+                    }
+                }
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     private fun buildArguments(token: String): List<String> {

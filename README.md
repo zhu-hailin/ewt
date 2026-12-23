@@ -27,7 +27,7 @@ $env:JAVA_HOME = 'C:\Program Files\JetBrains\IntelliJ IDEA Community Edition 202
 .\gradlew.bat buildPlugin
 ```
 
-产物：`build\distributions\embedded-windows-terminal-0.2.10.zip`（文件名随 `version` 变化）
+产物：`build\distributions\embedded-windows-terminal-0.2.11.zip`（文件名随 `version` 变化）
 
 `build.gradle.kts` 默认使用本机已安装的 IDEA 目录，可通过 `-PideaLocalPath="<IDEA 安装目录>"` 指定其他路径。
 

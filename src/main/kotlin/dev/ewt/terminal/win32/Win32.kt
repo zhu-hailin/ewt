@@ -680,6 +680,24 @@ object Win32 {
     fun isInputSiteFocused(inputHwnd: Long): Boolean =
         inputHwnd != 0L && focusedWindowOfThread(threadIdOfWindow(inputHwnd)) == inputHwnd
 
+    /**
+     * 在 IDEA UI 线程（EDT）上调用：AttachThreadInput(false) 后如果 IDEA 线程的键盘焦点被清空，
+     * 把焦点恢复到原先属于 IDEA 自己的窗口（编辑器/对话框），避免编辑器无法输入。
+     */
+    fun restoreFocusIfLost(threadId: Long, focusHwnd: Long): Boolean {
+        if (threadId == 0L || !isWindow(focusHwnd)) return false
+        if (threadIdOfWindow(focusHwnd) != threadId) return false
+        if (focusedWindowOfThread(threadId) != 0L) return false
+        val root = rootAncestor(focusHwnd) ?: return false
+        val foreground = foregroundWindow()
+        if (foreground != 0L && foreground != root) return false
+        return try {
+            User32.INSTANCE.SetFocus(hwnd(focusHwnd)) != null
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     /** 桌面上的顶层窗口 + 所有后代窗口中，属于指定进程的 CASCADIA 窗口数量（用于安全清理判断）。 */
     fun countTerminalWindowsForPid(pid: Int): Int {
         var count = 0

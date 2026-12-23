@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "dev.ewt"
-version = "0.2.10"
+version = "0.2.11"
 
 repositories {
     mavenCentral()
