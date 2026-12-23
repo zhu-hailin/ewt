@@ -24,7 +24,8 @@ object TerminalFocusWatcher {
     private val log = logger<TerminalFocusWatcher>()
     private val sessions = ConcurrentHashMap<Long, TerminalSession>()
 
-    // 仅在 WinEvent 监听线程读写：当前持有输入队列挂接的会话。
+    // 同一子树内的 UIA 焦点通知不代表用户重新进入终端。
+    @Volatile
     private var activeSession: TerminalSession? = null
 
     @Volatile
@@ -80,7 +81,7 @@ object TerminalFocusWatcher {
         // 保存强引用，防止 JNA 回调对象被 GC 回收。
         hookProc = callback
 
-        val flags = WINEVENT_OUTOFCONTEXT or WINEVENT_SKIPOWNPROCESS
+        val flags = WINEVENT_OUTOFCONTEXT // 必须接收 IDEA 自己的焦点事件
         val hook = User32.INSTANCE.SetWinEventHook(
             EVENT_OBJECT_FOCUS,
             EVENT_OBJECT_FOCUS,
@@ -108,39 +109,18 @@ object TerminalFocusWatcher {
     }
 
     private fun dispatchFocus(focusHwnd: Long) {
-        var target: TerminalSession? = null
-        for ((wtHwnd, session) in sessions) {
-            if (Win32.isDescendantOf(focusHwnd, wtHwnd)) {
-                target = session
-                break
-            }
-        }
-        if (target == null) {
-            // 焦点离开所有嵌入的 WT（例如回到 IDEA 编辑器/对话框）时立即释放输入队列挂接；
-            // 否则 IDEA 里的键盘输入仍会经共享队列被 Windows Terminal 看到并触发 ShowCursor(FALSE) 隐藏系统指针。
-            val previous = synchronized(this) {
-                val old = activeSession
-                activeSession = null
-                old
-            }
-            previous?.requestFocusDetach()
-            return
-        }
-        val matched = target
-        val previous = synchronized(this) {
-            val old = activeSession
-            activeSession = matched
-            old
-        }
-        if (previous != null && previous !== matched) {
-            // 同一时间只保留一个会话挂接在 IDEA UI 输入队列上，切换终端时释放上一个。
-            previous.requestFocusDetach()
-        }
-        // 回调在监听线程上，只做投递，不阻塞；实际挂接在会话后台线程完成。
-        matched.requestFocusRepair()
+        if (sessions.isEmpty()) return
+        // 事件可能已排队过时，且辅助功能事件的 HWND 不一定是键盘焦点。
+        val current = Win32.foregroundFocus()
+        val target = sessions.entries.firstOrNull { (wt, _) ->
+            Win32.isDescendantOf(current, wt) && Win32.isDescendantOf(focusHwnd, wt)
+        }?.value
+        if (target == null && sessions.keys.any { Win32.isDescendantOf(current, it) }) return
+        if (activeSession === target) return
+        activeSession = target
+        target?.requestFocusRepair()
     }
 
     private const val EVENT_OBJECT_FOCUS = 0x8005
     private const val WINEVENT_OUTOFCONTEXT = 0x0000
-    private const val WINEVENT_SKIPOWNPROCESS = 0x0002
 }

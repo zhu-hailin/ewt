@@ -42,7 +42,7 @@ object Win32 {
             val buffer = Memory(size.toLong())
             buffer.setInt(0, size)
             if (!api.GetCursorInfo(buffer)) return true
-            (buffer.getInt(4) and 0x0001) != 0
+            buffer.getInt(4) != 0 // CURSOR_SUPPRESSED（触摸/笔）也不干预
         } catch (_: Throwable) {
             true
         }
@@ -519,16 +519,6 @@ object Win32 {
     // 焦点桥接：IDEA UI 线程 <-> Windows Terminal InputSite 线程
     // ---------------------------------------------------------------------
 
-    private const val GA_PARENT = 1
-
-    data class FocusBridgeResult(
-        val attached: Boolean,
-        val ideaThread: Long,
-        val inputThread: Long,
-        val foregroundOk: Boolean,
-        val inputFocused: Boolean,
-    )
-
     fun rootAncestor(hwndValue: Long): Long? {
         if (!isWindow(hwndValue)) return null
         val ancestor = User32.INSTANCE.GetAncestor(hwnd(hwndValue), GA_ROOT) ?: return null
@@ -559,11 +549,11 @@ object Win32 {
     fun threadIdOfWindow(hwndValue: Long): Long =
         User32.INSTANCE.GetWindowThreadProcessId(hwnd(hwndValue), null).toLong()
 
-    fun focusedWindowOfThread(threadId: Long): Long {
-        if (threadId == 0L) return 0L
+    // idThread=0 查询真实前台输入队列，避免读到后台线程保留的焦点。
+    fun foregroundFocus(): Long {
         val info = WinUser.GUITHREADINFO()
         info.cbSize = info.size()
-        if (!User32.INSTANCE.GetGUIThreadInfo(threadId.toInt(), info)) return 0L
+        if (!User32.INSTANCE.GetGUIThreadInfo(0, info)) return 0L
         val focus = info.hwndFocus ?: return 0L
         return raw(focus)
     }
@@ -597,105 +587,44 @@ object Win32 {
         )
     }
 
-    /**
-     * 在后台线程调用。做两件事：
-     * 1) 若前台是 0 / IDEA / 已嵌入的 WT，则把 IDEA 顶层窗口恢复为前台；
-     * 2) 将 IDEA UI 线程与 WT InputSite 线程的输入队列持久挂接，聚焦 InputSite，
-     *    然后只解除调用线程自身的临时挂接。
-     *
-     * 该状态是微软拼音等 TSF 输入法在嵌入窗口内正常工作的必要条件，已用独立探针验证：
-     * 仅 SetFocus(WT) 只能输入 ASCII，TSF 不会激活；持久挂接后候选框与中文上屏正常。
-     */
-    fun attachFocusBridge(
-        rootHwnd: Long,
-        wtHwnd: Long,
-        hostHwnd: Long,
-        inputHwnd: Long,
-        alreadyAttached: Boolean,
-    ): FocusBridgeResult {
-        if (!isWindow(rootHwnd) || !isWindow(wtHwnd) || !isWindow(inputHwnd)) {
-            return FocusBridgeResult(false, 0L, 0L, false, false)
-        }
-        val root = hwnd(rootHwnd)
-        val site = hwnd(inputHwnd)
-        val currentThread = Kernel32.INSTANCE.GetCurrentThreadId().toLong()
-        val ideaThread = threadIdOfWindow(rootHwnd)
-        val inputThread = threadIdOfWindow(inputHwnd)
+    // 同一 WT 进程的多个窗口可能复用同一输入线程。挂接只随线程对的生命周期变化。
+    data class InputBridge(val idea: Long, val input: Long)
+    private val references = mutableMapOf<InputBridge, Int>()
 
-        // 阶段 1：必要时把 IDEA 顶层窗口恢复为前台。若真正的前台是其他应用，则不抢焦点。
-        val foregroundBefore = foregroundWindow()
-        if (foregroundBefore != rootHwnd) {
-            val allowed = foregroundBefore == 0L || foregroundBefore == wtHwnd || foregroundBefore == hostHwnd ||
-                isDescendantOf(foregroundBefore, rootHwnd)
-            if (!allowed) {
-                return FocusBridgeResult(false, ideaThread, inputThread, false, false)
-            }
-            val fgThread = if (foregroundBefore != 0L) threadIdOfWindow(foregroundBefore) else 0L
-            val attachedFg = attachInputQueue(currentThread, fgThread, true)
-            val attachedRoot = attachInputQueue(currentThread, ideaThread, true)
-            try {
-                User32.INSTANCE.BringWindowToTop(root)
-                User32.INSTANCE.SetForegroundWindow(root)
-            } finally {
-                if (attachedRoot) attachInputQueue(currentThread, ideaThread, false)
-                if (attachedFg) attachInputQueue(currentThread, fgThread, false)
-            }
-            try {
-                Thread.sleep(50)
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-            }
-        }
+    @Synchronized
+    fun acquireBridge(pair: InputBridge): Boolean {
+        val count = references[pair] ?: 0
+        if (count == 0 && !attachInputQueue(pair.idea, pair.input, true)) return false
+        references[pair] = count + 1
+        return true
+    }
 
-        // 阶段 2：持久挂接 ideaThread <-> inputThread，聚焦 InputSite，再断开调用线程。
-        val attachedCallerToIdea = attachInputQueue(currentThread, ideaThread, true)
-        val queuesAttached = alreadyAttached || attachInputQueue(ideaThread, inputThread, true)
+    @Synchronized
+    fun releaseBridge(pair: InputBridge): Boolean {
+        val count = references.getValue(pair)
+        if (count > 1) {
+            references[pair] = count - 1
+            return true
+        }
+        references.remove(pair)
+        return attachInputQueue(pair.idea, pair.input, false)
+    }
+
+    fun visible(wt: Long) = User32.INSTANCE.IsWindowVisible(hwnd(wt))
+
+    // 只临时接入调用线程。禁止前置 IDEA 或用后台保存的焦点覆盖新的用户操作。
+    fun focusInputSite(pair: InputBridge, site: Long, stillWanted: () -> Boolean): Boolean {
+        val caller = Kernel32.INSTANCE.GetCurrentThreadId().toLong()
+        // AttachThreadInput 要求两端都已创建消息队列。
+        User32.INSTANCE.PeekMessage(WinUser.MSG(), null, 0, 0, 0)
+        if (!attachInputQueue(caller, pair.idea, true)) return false
         try {
-            User32.INSTANCE.SetFocus(site)
+            if (!stillWanted()) return false
+            User32.INSTANCE.SetFocus(hwnd(site))
         } finally {
-            if (attachedCallerToIdea) attachInputQueue(currentThread, ideaThread, false)
+            attachInputQueue(caller, pair.idea, false)
         }
-        try {
-            Thread.sleep(120)
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
-        }
-
-        val foregroundAfter = foregroundWindow()
-        val foregroundOk = foregroundAfter == rootHwnd || foregroundAfter == wtHwnd
-        val inputFocused = focusedWindowOfThread(inputThread) == inputHwnd
-        return FocusBridgeResult(queuesAttached && inputFocused, ideaThread, inputThread, foregroundOk, inputFocused)
-    }
-
-    fun detachFocusBridge(ideaThread: Long, inputThread: Long): Boolean {
-        if (attachInputQueue(ideaThread, inputThread, false)) return true
-        // 少数情况下直接解除会失败：先让当前线程并入 idea 输入队列，再解除并恢复。
-        val currentThread = Kernel32.INSTANCE.GetCurrentThreadId().toLong()
-        val attached = attachInputQueue(currentThread, ideaThread, true)
-        val detached = attachInputQueue(ideaThread, inputThread, false)
-        if (attached) attachInputQueue(currentThread, ideaThread, false)
-        return detached
-    }
-
-    fun isInputSiteFocused(inputHwnd: Long): Boolean =
-        inputHwnd != 0L && focusedWindowOfThread(threadIdOfWindow(inputHwnd)) == inputHwnd
-
-    /**
-     * 在 IDEA UI 线程（EDT）上调用：AttachThreadInput(false) 后如果 IDEA 线程的键盘焦点被清空，
-     * 把焦点恢复到原先属于 IDEA 自己的窗口（编辑器/对话框），避免编辑器无法输入。
-     */
-    fun restoreFocusIfLost(threadId: Long, focusHwnd: Long): Boolean {
-        if (threadId == 0L || !isWindow(focusHwnd)) return false
-        if (threadIdOfWindow(focusHwnd) != threadId) return false
-        if (focusedWindowOfThread(threadId) != 0L) return false
-        val root = rootAncestor(focusHwnd) ?: return false
-        val foreground = foregroundWindow()
-        if (foreground != 0L && foreground != root) return false
-        return try {
-            User32.INSTANCE.SetFocus(hwnd(focusHwnd)) != null
-        } catch (_: Throwable) {
-            false
-        }
+        return foregroundFocus() == site
     }
 
     /** 桌面上的顶层窗口 + 所有后代窗口中，属于指定进程的 CASCADIA 窗口数量（用于安全清理判断）。 */
@@ -721,45 +650,17 @@ object Win32 {
         return count
     }
 
-    /** 当 IDEA 主窗口位于前台时，把键盘焦点交给已嵌入的终端子窗口。 */
-    fun focusChildIfHostRootIsForeground(hostHwnd: Long, wtHwnd: Long): Boolean {
-        if (!isWindow(hostHwnd) || !isWindow(wtHwnd)) return false
-        val foreground = User32.INSTANCE.GetForegroundWindow() ?: return false
-        val root = User32.INSTANCE.GetAncestor(hwnd(hostHwnd), GA_ROOT) ?: return false
-        if (raw(foreground) != raw(root)) return false
-        val wt = hwnd(wtHwnd)
-        val wtThread = User32.INSTANCE.GetWindowThreadProcessId(wt, null).toLong()
-        val currentThread = Kernel32.INSTANCE.GetCurrentThreadId().toLong()
-        val attached = User32.INSTANCE.AttachThreadInput(
-            WinDef.DWORD(currentThread),
-            WinDef.DWORD(wtThread),
-            true,
-        )
-        try {
-            User32.INSTANCE.SetFocus(wt)
-            return true
-        } finally {
-            if (attached) {
-                User32.INSTANCE.AttachThreadInput(
-                    WinDef.DWORD(currentThread),
-                    WinDef.DWORD(wtThread),
-                    false,
-                )
-            }
-        }
+    fun lastInputTick(): Int? {
+        val info = WinUser.LASTINPUTINFO()
+        info.cbSize = info.size()
+        return if (User32.INSTANCE.GetLastInputInfo(info)) info.dwTime else null
     }
 
-    /** 向 Windows Terminal 补发 WM_ACTIVATE：WT 借此调用 ShowCursor(TRUE) 解除“输入时隐藏鼠标指针”。 */
-    fun postWindowActivated(wtHwnd: Long): Boolean {
-        if (!isWindow(wtHwnd)) return false
-        User32.INSTANCE.PostMessage(
-            hwnd(wtHwnd),
-            WinUserFlags.WM_ACTIVATE,
-            WinDef.WPARAM(WinUserFlags.WA_ACTIVE.toLong()),
-            WinDef.LPARAM(0),
-        )
-        return true
-    }
+    // WT 1.25 WindowEmperor 在 DispatchMessage 前按消息编号执行 ShowCursorMaybe。
+    // PostThreadMessage 的 MSG.hwnd 为 NULL，不会调用 IslandWindow::WindowActivated。
+    fun wakeCursorThread(thread: Long): Boolean =
+        User32.INSTANCE.PostThreadMessage(thread.toInt(), WinUserFlags.WM_ACTIVATE,
+            WinDef.WPARAM(0), WinDef.LPARAM(0)) != 0
 
     /** 只投递 WM_CLOSE，不阻塞调用线程。 */
     fun postClose(hwndValue: Long): Boolean {
@@ -776,7 +677,6 @@ object Win32 {
 /** 使用显式常量，避免不同 JNA 版本中 WinUser 常量符号/可见性差异。 */
 private object WinUserFlags {
     const val WM_ACTIVATE = 0x0006
-    const val WA_ACTIVE = 1
     const val WM_CLOSE = 0x0010
     const val SWP_NOSIZE = 0x0001
     const val SWP_NOMOVE = 0x0002

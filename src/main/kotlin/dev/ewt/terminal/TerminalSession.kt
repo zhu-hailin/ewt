@@ -1,11 +1,11 @@
 package dev.ewt.terminal
 
 import com.intellij.openapi.Disposable
-import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
 import com.sun.jna.platform.win32.Advapi32Util
 import com.sun.jna.platform.win32.WinReg
 import dev.ewt.terminal.win32.Win32
+import java.awt.KeyboardFocusManager
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.UUID
@@ -100,14 +100,10 @@ class TerminalSession(
     @Volatile
     private var parked = false
 
-    // 以下字段只在单线程 executor 上读写（bridgeAttached 另由光标守护线程读取，故 volatile）。
+    // 仅由会话线程改变。TSF 挂接与当前键盘焦点是两种独立状态。
     @Volatile
-    private var bridgeAttached = false
-    private var attachedIdeaThread = 0L
-    private var attachedInputThread = 0L
-
-    /** 挂接状态版本号：用于让断开挂接后的焦点恢复只对仍然有效的状态生效。 */
-    private val bridgeGeneration = AtomicLong(0)
+    private var bridge: Win32.InputBridge? = null
+    private val focusVersion = AtomicLong()
 
     private val resizeVersion = AtomicLong(0)
     private val resizeScheduled = AtomicBoolean(false)
@@ -124,6 +120,7 @@ class TerminalSession(
         if (closed || hwnd == 0L) return
         val previous = hostHwnd
         if (hwnd == previous && started.get() && !parked) return
+        focusVersion.incrementAndGet()
         hostHwnd = hwnd
         parked = false
         if (started.compareAndSet(false, true)) {
@@ -140,6 +137,7 @@ class TerminalSession(
      */
     fun rehostNow(hwnd: Long, park: Boolean = false) {
         if (closed || hwnd == 0L) return
+        focusVersion.incrementAndGet()
         hostHwnd = hwnd
         parked = park
         val wt = windowHwnd
@@ -220,17 +218,19 @@ class TerminalSession(
     }
 
     /** 在所属宿主中显示并激活（右侧栏切换标签或进入编辑器标签时调用，EDT）。 */
-    fun activate() {
+    fun activate(requestFocus: Boolean = true) {
         if (closed) return
         active = true
         // 先在 EDT 上同步显示并贴合宿主尺寸，避免等待后台队列造成拖影/空边；焦点桥接仍在后台执行。
         syncSizeNow()
         submit("activate") { applyActiveState() }
+        if (requestFocus) requestFocusFromHost()
     }
 
     /** 在共享宿主中隐藏（切换到其他右侧栏标签，或会话移入编辑器标签前调用，EDT）。 */
     fun deactivate() {
         if (closed) return
+        focusVersion.incrementAndGet()
         active = false
         // 同步隐藏，避免切走瞬间旧终端还停留一帧。
         synchronized(nativeLock) {
@@ -261,20 +261,15 @@ class TerminalSession(
         // 显示并提升到共享 Canvas 子窗口的最上层，同时同步物理像素尺寸。
         resizeVersion.incrementAndGet()
         drainResizes()
-        repairTerminalFocus()
-        restoreMouseCursor()
     }
 
-    /**
-     * 让 Windows Terminal 解除“输入时隐藏鼠标指针”：WT 只在 WM_ACTIVATE / 指针更新时调用 ShowCursor(TRUE)。
-     * 仅在会话处于激活嵌入状态时补发 WM_ACTIVATE；返回是否已发送。
-     */
-    fun restoreMouseCursor(): Boolean {
-        // 只在终端真正持有键盘输入挂接（即用户正在终端里操作）时补发；在编辑器打字时不去打扰 WT。
-        if (closed || !embedded || parked || !active || !bridgeAttached) return false
+    internal fun cursorThread(foreground: Long): Long {
         val wt = windowHwnd
-        if (wt == 0L || !Win32.isExpectedTerminalWindow(wt, windowPid, titleToken)) return false
-        return Win32.postWindowActivated(wt)
+        if (closed || foreground == 0L || !embedded) return 0L
+        if (foreground != wt && Win32.rootAncestor(hostHwnd) != foreground) return 0L
+        if (bridge == null && !isAliveForInput) return 0L
+        if (!Win32.isExpectedTerminalWindow(wt, windowPid, titleToken)) return 0L
+        return Win32.threadIdOfWindow(wt)
     }
 
     private fun applyInactiveState() {
@@ -287,22 +282,26 @@ class TerminalSession(
         }
     }
 
-    /** IDEA 工具窗口激活导致宿主 Canvas / 面板获得焦点时调用（EDT）。 */
+    /** 选中标签或宿主取得焦点时才允许主动聚焦。后台任务排队期间用户可能已经离开。 */
     fun requestFocusFromHost() {
         if (closed) return
-        submit("focus") { repairTerminalFocus() }
+        val version = focusVersion.incrementAndGet()
+        val owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+        val before = Win32.foregroundFocus()
+        submit("focus") {
+            repairTerminalFocus {
+                val current = Win32.foregroundFocus()
+                version == focusVersion.get() && owner === KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner &&
+                    (current == before || Win32.isDescendantOf(current, windowHwnd))
+            }
+        }
     }
 
-    /** WinEvent 监听线程在焦点进入本会话的 WT 窗口子树时调用。 */
     fun requestFocusRepair() {
         if (closed) return
-        submit("focus-repair") { repairTerminalFocus() }
-    }
-
-    /** 切换到其他终端会话 / 离开本会话时，从监听线程调用，释放本会话持有的输入队列挂接。 */
-    fun requestFocusDetach() {
-        if (closed) return
-        submit("focus-detach") { detachFocusBridge() }
+        submit("focus-repair") {
+            repairTerminalFocus { Win32.isDescendantOf(Win32.foregroundFocus(), windowHwnd) }
+        }
     }
 
     private fun scheduleResizeDrain() {
@@ -470,11 +469,17 @@ class TerminalSession(
     fun ensureInputFocusForSend(timeoutMs: Long = 1800L): Boolean {
         if (closed) return false
         val latch = CountDownLatch(1)
+        val version = focusVersion.incrementAndGet()
+        val before = Win32.foregroundFocus()
+        val owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
         val result = AtomicBoolean(false)
         try {
             executor.execute {
                 try {
-                    if (!closed) result.set(repairTerminalFocus())
+                    if (!closed) result.set(repairTerminalFocus {
+                        version == focusVersion.get() && Win32.foregroundFocus() == before &&
+                            owner === KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
+                    })
                 } catch (t: Throwable) {
                     log.warn("EWT focus for send failed", t)
                 } finally {
@@ -485,10 +490,12 @@ class TerminalSession(
             return false
         }
         return try {
-            latch.await(timeoutMs, TimeUnit.MILLISECONDS) && result.get()
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS) && result.get() && hasInputFocus()
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
             false
+        } finally {
+            focusVersion.compareAndSet(version, version + 1)
         }
     }
 
@@ -496,87 +503,43 @@ class TerminalSession(
      * 仅在后台会话线程执行。把 IDEA UI 线程与 WT InputSite 线程的输入队列挂接并聚焦 InputSite，
      * 使 TSF 输入法（微软拼音等）和普通键盘输入在跨进程嵌入的终端中正常工作。
      *
-     * @return 当前是否已确认 IDEA 根窗口在前后、WT InputSite 已获得键盘焦点。
+     * @return 当前是否已确认 IDEA 根窗口在前台、WT InputSite 已获得键盘焦点。
      */
-    private fun repairTerminalFocus(): Boolean {
-        if (closed || !embedded || !active || parked) return false
+    private fun repairTerminalFocus(wanted: () -> Boolean): Boolean {
         val wt = windowHwnd
         val host = hostHwnd
-        if (wt == 0L || host == 0L || !Win32.isExpectedTerminalWindow(wt, windowPid, titleToken)) return false
+        if (!isAliveForInput || !Win32.isExpectedTerminalWindow(wt, windowPid, titleToken)) return false
         val root = Win32.rootAncestor(host) ?: return false
-        val inputSite = Win32.findInputSite(wt)
-        if (inputSite == null) {
-            log.warn("EWT InputSite child not found for wt=0x${java.lang.Long.toHexString(wt)}; fallback to WT window focus")
-            Win32.focusChildIfHostRootIsForeground(host, wt)
-            return false
+        val site = Win32.findInputSite(wt) ?: return false
+        fun valid() = isAliveForInput && hostHwnd == host && Win32.parentOf(wt) == host &&
+            Win32.visible(wt) && Win32.foregroundWindow() == root && wanted()
+        if (!valid()) return false
+        val pair = Win32.InputBridge(Win32.threadIdOfWindow(root), Win32.threadIdOfWindow(site))
+        if (bridge != pair) {
+            releaseBridge()
+            if (!valid()) return false
+            if (!Win32.acquireBridge(pair)) {
+                log.warn("EWT could not attach TSF bridge: $pair")
+                return false
+            }
+            bridge = pair
+            log.info("EWT TSF bridge attached: $pair")
         }
-
-        val foreground = Win32.foregroundWindow()
-        val allowed = foreground == 0L || foreground == root || foreground == wt || foreground == host ||
-            Win32.isDescendantOf(foreground, root)
-        if (!allowed) return false
-
-        // 已经稳定处于“IDEA 前台 + InputSite 聚焦”时无需重复系统调用。
-        if (bridgeAttached && (foreground == root || foreground == wt) && Win32.isInputSiteFocused(inputSite)) {
-            return true
-        }
-
-        val result = Win32.attachFocusBridge(
-            rootHwnd = root,
-            wtHwnd = wt,
-            hostHwnd = host,
-            inputHwnd = inputSite,
-            alreadyAttached = bridgeAttached,
-        )
-        if (!result.attached) {
-            log.warn(
-                "EWT focus bridge not applied: foregroundOk=${result.foregroundOk}, " +
-                    "inputFocused=${result.inputFocused}, alreadyAttached=$bridgeAttached"
-            )
-            return false
-        }
-        if (!bridgeAttached) {
-            bridgeAttached = true
-            bridgeGeneration.incrementAndGet()
-            attachedIdeaThread = result.ideaThread
-            attachedInputThread = result.inputThread
-            log.info(
-                "EWT focus bridge attached: ideaThread=${result.ideaThread}, inputThread=${result.inputThread}, " +
-                    "foregroundOk=${result.foregroundOk}, inputFocused=${result.inputFocused}, inputSite=0x${java.lang.Long.toHexString(inputSite)}"
-            )
-        } else {
-            log.info("EWT focus bridge re-applied: foregroundOk=${result.foregroundOk}, inputFocused=${result.inputFocused}")
-        }
-        return result.attached && result.foregroundOk && Win32.isInputSiteFocused(inputSite)
+        if (Win32.foregroundFocus() == site) return true
+        return valid() && Win32.focusInputSite(pair, site, ::valid)
     }
 
-    private fun detachFocusBridge() {
-        if (!bridgeAttached) return
-        bridgeAttached = false
-        val generation = bridgeGeneration.incrementAndGet()
-        val ideaThread = attachedIdeaThread
-        val inputThread = attachedInputThread
-        attachedIdeaThread = 0L
-        attachedInputThread = 0L
-        // 断开前记下 IDEA UI 线程当前的焦点窗口（通常是刚被点击的编辑器/对话框）。
-        val ideaFocusBefore = if (ideaThread != 0L) Win32.focusedWindowOfThread(ideaThread) else 0L
-        val ok = Win32.detachFocusBridge(ideaThread, inputThread)
-        log.info("EWT focus bridge detached: ok=$ok")
-        // AttachThreadInput(false) 会清空共享输入队列的键盘焦点。如果焦点已经回到 IDEA 自己的窗口，
-        // 必须立刻恢复，否则切回编辑器后无法输入；在 EDT（即 IDEA UI 线程）上 SetFocus 即可恢复。
-        if (ok && ideaThread != 0L && ideaFocusBefore != 0L &&
-            Win32.threadIdOfWindow(ideaFocusBefore) == ideaThread
-        ) {
-            try {
-                ApplicationManager.getApplication().invokeLater {
-                    if (closed || bridgeAttached || bridgeGeneration.get() != generation) return@invokeLater
-                    if (Win32.restoreFocusIfLost(ideaThread, ideaFocusBefore)) {
-                        log.info("EWT IDEA keyboard focus restored after detaching WT input bridge")
-                    }
-                }
-            } catch (_: Throwable) {
-            }
-        }
+    internal fun hasInputFocus(): Boolean {
+        val wt = windowHwnd
+        return isAliveForInput && Win32.visible(wt) && Win32.foregroundWindow() == Win32.rootAncestor(hostHwnd) &&
+            Win32.isExpectedTerminalWindow(wt, windowPid, titleToken) &&
+            Win32.findInputSite(wt) == Win32.foregroundFocus()
+    }
+
+    private fun releaseBridge() {
+        val pair = bridge ?: return
+        bridge = null
+        if (!Win32.releaseBridge(pair)) log.debug("EWT TSF bridge already gone or detach failed: $pair")
     }
 
     private fun buildArguments(token: String): List<String> {
@@ -670,14 +633,12 @@ class TerminalSession(
 
     fun close() {
         if (closed) return
+        focusVersion.incrementAndGet()
         closed = true
         TerminalCursorGuard.unregister(this)
         val wt = windowHwnd
         if (wt != 0L) TerminalFocusWatcher.unregister(wt)
-        // 先在 EDT 上非阻塞地投递 WM_CLOSE，随后由后台线程做等待与兜底清理。
-        if (wt != 0L && Win32.isExpectedTerminalWindow(wt, windowPid, titleToken)) {
-            Win32.postClose(wt)
-        }
+        // 由会话线程按顺序释放挂接、关闭窗口，避免窗口先被销毁后线程 ID 被复用。
         try {
             executor.execute { closeWindowAndCleanup() }
         } catch (e: RejectedExecutionException) {
@@ -689,7 +650,8 @@ class TerminalSession(
         try {
             val wt = windowHwnd
             if (wt != 0L) TerminalFocusWatcher.unregister(wt)
-            detachFocusBridge()
+            TerminalCursorGuard.unregister(this)
+            releaseBridge()
 
             if (wt != 0L && Win32.isExpectedTerminalWindow(wt, windowPid, titleToken)) {
                 Win32.postClose(wt)

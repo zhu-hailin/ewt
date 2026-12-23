@@ -155,7 +155,7 @@ object AgentPromptDispatcher {
         }
         val seqAfterWrite = Win32Input.clipboardSequenceNumber()
 
-        val sent = Win32Input.sendCtrlV()
+        val sent = target.hasInputFocus() && Win32Input.sendCtrlV()
         if (!sent) {
             // 提示词留在剪贴板供手动粘贴
             notifyUser(
@@ -170,8 +170,6 @@ object AgentPromptDispatcher {
 
         sleepQuietly(PASTE_SETTLE_MS)
         restoreClipboardIfUnchanged(clipboardBefore, prompt, seqAfterWrite)
-        // 合成 Ctrl+V 的 V 键也会让 WT 进入“隐藏鼠标指针”状态，粘贴后补发激活消息恢复指针。
-        target.restoreMouseCursor()
 
         // 成功填入输入框时不再弹通知（避免打断）；仅失败/回退时提示。
         log.info("EWT agent prompt filled: task=$task, kind=${target.kind}, chars=${prompt.length}")

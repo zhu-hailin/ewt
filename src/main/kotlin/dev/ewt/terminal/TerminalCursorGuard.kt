@@ -1,19 +1,10 @@
 package dev.ewt.terminal
 
+import com.intellij.openapi.diagnostic.logger
 import dev.ewt.terminal.win32.Win32
 import java.util.concurrent.ConcurrentHashMap
 
-/**
- * 修复 Windows Terminal 隐藏系统鼠标指针后不恢复的问题。
- *
- * WT 在系统开启“打字时隐藏指针”时，会对输入按键调用 ShowCursor(FALSE)，
- * 并且只在收到 WM_ACTIVATE 或指针在 WT 内移动时才调用 ShowCursor(TRUE)。
- * WT 作为 IDEA 子窗口嵌入后，用户按 Tab（或其他按键）或鼠标停在标签/工具窗口上时，
- * 指针可能一直保持隐藏。
- *
- * 这里用轻量后台轮询 GetCursorInfo：一旦发现指针不可见，就让当前活动的 EWT 会话向 WT 补发
- * WM_ACTIVATE，使 WT 自己执行 ShowCursor(TRUE) 恢复指针。只隐藏时轮询，显示时只做一次 GetCursorInfo。
- */
+/** 只在前台宿主中检测隐藏状态，每轮隐藏最多通知同一 WT 线程两次。 */
 object TerminalCursorGuard {
     private val sessions: MutableSet<TerminalSession> = ConcurrentHashMap.newKeySet()
 
@@ -40,7 +31,9 @@ object TerminalCursorGuard {
     }
 
     private fun loop() {
-        var hiddenPolls = 0
+        val attempts = mutableMapOf<Long, Int>()
+        var lastTick: Int? = null
+        var lastAttempt = 0L
         while (true) {
             try {
                 Thread.sleep(POLL_MS)
@@ -48,25 +41,29 @@ object TerminalCursorGuard {
                 Thread.currentThread().interrupt()
                 return
             }
-            if (sessions.isEmpty()) {
-                hiddenPolls = 0
+            if (sessions.isEmpty() || Win32.isCursorShowing()) {
+                attempts.clear()
                 continue
             }
-            if (Win32.isCursorShowing()) {
-                hiddenPolls = 0
-                continue
+            // 连续打字可能在两次采样间完成显示和再次隐藏。仅在有新输入时重新允许恢复。
+            val now = System.nanoTime()
+            if (attempts.isNotEmpty() && now - lastAttempt < 100_000_000L) continue
+            val tick = Win32.lastInputTick()
+            if (tick != lastTick) attempts.clear()
+            lastTick = tick
+            val foreground = Win32.foregroundWindow()
+            val threads = sessions.map { it.cursorThread(foreground) }.filter { it != 0L }.toSet()
+            for (thread in threads) {
+                val sent = attempts[thread] ?: 0
+                if (sent >= 2 || Win32.foregroundWindow() != foreground) continue
+                attempts[thread] = sent + 1
+                lastAttempt = now
+                if (!Win32.wakeCursorThread(thread) && sent == 0) {
+                    logger<TerminalCursorGuard>().debug("EWT cursor thread notification failed: $thread")
+                }
             }
-            if (hiddenPolls >= MAX_RESTORE_POLLS) continue
-            hiddenPolls++
-            var requested = false
-            for (session in sessions) {
-                if (session.restoreMouseCursor()) requested = true
-            }
-            // 当前没有活动的 EWT 会话（指针可能由其他程序隐藏）：不累计次数，也不反复发送。
-            if (!requested) hiddenPolls = 0
         }
     }
 
     private const val POLL_MS = 30L
-    private const val MAX_RESTORE_POLLS = 12
 }
