@@ -171,12 +171,7 @@ object AgentPromptDispatcher {
         sleepQuietly(PASTE_SETTLE_MS)
         restoreClipboardIfUnchanged(clipboardBefore, prompt, seqAfterWrite)
 
-        notifyUser(
-            project,
-            "已填入 ${target.kind.displayName} 输入框",
-            "已填入智能体上下文（${prompt.length} 字符），未自动回车。请审阅后按 Enter 发送。",
-            NotificationType.INFORMATION,
-        )
+        // 成功填入输入框时不再弹通知（避免打断）；仅失败/回退时提示。
         log.info("EWT agent prompt filled: task=$task, kind=${target.kind}, chars=${prompt.length}")
     }
 

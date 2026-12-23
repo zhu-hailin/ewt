@@ -5,6 +5,7 @@ import javax.swing.Icon
 
 object TerminalIcons {
     val newSession: Icon by lazy { load("newSession.svg") }
+    val embeddedTerminal: Icon by lazy { load("embeddedTerminal.svg") }
     val codex: Icon by lazy { load("agentCodex.svg") }
     val claude: Icon by lazy { load("agentClaude.svg") }
     val openCode: Icon by lazy { load("agentOpenCode.svg") }

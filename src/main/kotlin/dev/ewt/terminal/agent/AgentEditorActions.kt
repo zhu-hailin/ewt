@@ -11,6 +11,7 @@ import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.psi.PsiDocumentManager
 import dev.ewt.terminal.EmbeddedTerminalProjectService
+import dev.ewt.terminal.TerminalIcons
 import dev.ewt.terminal.TerminalSessionVirtualFile
 
 /**
@@ -21,6 +22,8 @@ import dev.ewt.terminal.TerminalSessionVirtualFile
  */
 class AgentEditorPopupGroup : DefaultActionGroup("交给智能体", true), DumbAware {
     init {
+        // 右键菜单项显示插件 Logo（与工具窗口图标一致）。
+        templatePresentation.icon = TerminalIcons.embeddedTerminal
         for (task in AgentTask.entries) {
             if (task == AgentTask.REFERENCE) addSeparator()
             add(AgentSendAction(task))
