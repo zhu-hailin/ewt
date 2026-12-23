@@ -93,8 +93,8 @@ class ToolWindowController(
 
     /**
      * 新版 IDEA 的 Islands UI 默认只在工具窗口激活/悬停时淡入显示标题栏工具栏（含「新建会话」、⋮、—）。
-     * 设置官方标记 DONT_HIDE_TOOLBAR_IN_HEADER，使本工具窗口的标题栏按钮常驻显示；
-     * 并立即刷新一次头部状态与布局，避免要等首次悬停才出现。
+     * 设置公开标记 DONT_HIDE_TOOLBAR_IN_HEADER，让头部在 addNotify 计算显隐时保持不变可见，
+     * 从而使标题栏按钮常驻显示（不使用内部 API）。
      */
     private fun keepHeaderToolbarVisible() {
         fun apply() {
@@ -104,12 +104,11 @@ class ToolWindowController(
                 com.intellij.openapi.wm.impl.content.ToolWindowContentUi.DONT_HIDE_TOOLBAR_IN_HEADER,
                 true,
             )
-            (decorator as? com.intellij.toolWindow.InternalDecoratorImpl)?.updateActiveAndHoverState()
             decorator.revalidate()
             decorator.repaint()
         }
         apply()
-        // 头部可能在首次布局/addNotify 后重建或重新计算显隐，在下一轮 EDT 再应用一次以稳定常驻。
+        // 头部可能在首次布局后重新计算，在下一轮 EDT 再确保属性已写入。
         ApplicationManager.getApplication().invokeLater { apply() }
     }
 
