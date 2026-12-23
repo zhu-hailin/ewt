@@ -66,7 +66,6 @@ object AgentContextCollector {
             null
         }
         val caret = collectCaret(editor, document)
-        val (snippetText, snippetStartLine, snippetEndLine) = collectCaretSnippet(document, caret.offset)
         val warnings = try {
             collectWarnings(project, document)
         } catch (t: Throwable) {
@@ -85,9 +84,6 @@ object AgentContextCollector {
         return AgentContextSnapshot(
             currentFile = currentFile,
             caret = caret,
-            snippetText = snippetText,
-            snippetStartLine = snippetStartLine,
-            snippetEndLine = snippetEndLine,
             selections = selections,
             symbol = symbol,
             caretWarnings = caretWarnings,
@@ -164,26 +160,6 @@ object AgentContextCollector {
             column = offset - lineStart + 1,
             offset = offset,
         )
-    }
-
-    /** 仅取光标上下有限行作为当前位置的代码片段，避免把整个类/文件灌给智能体。 */
-    private fun collectCaretSnippet(document: Document, offset: Int): Triple<String, Int, Int> {
-        val lineIdx = try {
-            document.getLineNumber(offset.coerceIn(0, document.textLength))
-        } catch (_: Throwable) {
-            0
-        }
-        val lineCount = (document.lineCount).coerceAtLeast(1)
-        val startLine = (lineIdx - SNIPPET_RADIUS).coerceAtLeast(0)
-        val endLine = (lineIdx + SNIPPET_RADIUS).coerceAtMost(lineCount - 1)
-        val text = try {
-            val startOffset = document.getLineStartOffset(startLine)
-            val endOffset = document.getLineEndOffset(endLine)
-            if (endOffset > startOffset) document.getText(TextRange(startOffset, endOffset)) else ""
-        } catch (_: Throwable) {
-            ""
-        }
-        return Triple(text, startLine + 1, endLine + 1)
     }
 
     // ------------------------------------------------------------------ 符号（仅名称/位置，不内联代码）
@@ -467,5 +443,4 @@ object AgentContextCollector {
 
     private const val MAX_SELECTIONS = 10
     private const val MAX_OPEN_FILES = 12
-    private const val SNIPPET_RADIUS = 10
 }

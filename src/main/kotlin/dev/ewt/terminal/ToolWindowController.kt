@@ -147,7 +147,12 @@ class ToolWindowController(
 
     fun selectSession(session: TerminalSession) {
         if (disposed) return
-        if (placements[session] != Placement.TOOL_WINDOW || active === session) return
+        if (placements[session] != Placement.TOOL_WINDOW) return
+        if (active === session) {
+            // 点击当前活动标签也补发一次 WT 激活消息，解除 WT 输入时隐藏的鼠标指针。
+            session.restoreMouseCursor()
+            return
+        }
         activateInToolWindow(session)
     }
 
@@ -184,6 +189,7 @@ class ToolWindowController(
         val host = hostHwnd
         if (host != 0L) session.setHost(host)
         session.activate()
+        session.restoreMouseCursor()
     }
 
     /**
@@ -352,6 +358,7 @@ class ToolWindowController(
         if (disposed || placements[session] != Placement.EDITOR) return
         if (session.kind != SessionKind.POWERSHELL) lastAgentSession = session
         session.requestFocusFromHost()
+        session.restoreMouseCursor()
     }
 
     /**

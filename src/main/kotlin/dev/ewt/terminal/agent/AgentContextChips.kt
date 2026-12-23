@@ -4,19 +4,18 @@ package dev.ewt.terminal.agent
 object AgentChipKeys {
     const val FILE = "file"
     const val SYMBOL = "symbol"
-    const val SNIPPET = "snippet"
     const val WARNINGS = "warnings"
     const val OTHER_FILES = "otherFiles"
 
     fun selection(number: Int): String = "selection:$number"
 }
 
-enum class AgentChipKind { FILE, SYMBOL, SELECTION, CARET_SNIPPET, WARNINGS, OTHER_FILES, OTHER }
+enum class AgentChipKind { FILE, SYMBOL, SELECTION, WARNINGS, OTHER_FILES, OTHER }
 
 enum class AgentChipIcon {
     JAVA, XML, JSON, YAML, PROPERTIES, FILE,
     CLASS, INTERFACE, ENUM, METHOD, FIELD, CONSTANT, VARIABLE, PARAMETER,
-    CARET, SELECTION, WARNING, FILES,
+    SELECTION, WARNING, FILES,
 }
 
 /**
@@ -97,20 +96,6 @@ object AgentContextChips {
                     ),
                 )
             }
-        } else if (snapshot.snippetText.isNotBlank()) {
-            result.add(
-                AgentContextChip(
-                    key = AgentChipKeys.SNIPPET,
-                    kind = AgentChipKind.CARET_SNIPPET,
-                    label = "Caret (${snapshot.snippetStartLine}-${snapshot.snippetEndLine})",
-                    tooltip = "光标位于第 ${caret.line} 行第 ${caret.column} 列\n" +
-                        "附带附近第 ${snapshot.snippetStartLine}-${snapshot.snippetEndLine} 行代码片段" +
-                        "（不会内联整个类或文件）\n点击定位到光标，× 不附带这段片段",
-                    navigateFile = file.absolutePath,
-                    navigateOffset = caret.offset,
-                    icon = AgentChipIcon.CARET,
-                ),
-            )
         }
 
         val warnings = snapshot.scopeWarnings.ifEmpty { snapshot.caretWarnings }
@@ -155,7 +140,6 @@ object AgentContextChips {
         return AgentContextMask(
             includeFile = AgentChipKeys.FILE in includedKeys,
             includeSymbol = AgentChipKeys.SYMBOL in includedKeys,
-            includeCaretSnippet = AgentChipKeys.SNIPPET in includedKeys,
             includedSelections = if (hasSelections) {
                 snapshot.selections.filter { AgentChipKeys.selection(it.number) in includedKeys }
                     .map { it.number }

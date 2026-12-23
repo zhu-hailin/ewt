@@ -700,6 +700,18 @@ object Win32 {
         }
     }
 
+    /** 向 Windows Terminal 补发 WM_ACTIVATE：WT 借此调用 ShowCursor(TRUE) 解除“输入时隐藏鼠标指针”。 */
+    fun postWindowActivated(wtHwnd: Long): Boolean {
+        if (!isWindow(wtHwnd)) return false
+        User32.INSTANCE.PostMessage(
+            hwnd(wtHwnd),
+            WinUserFlags.WM_ACTIVATE,
+            WinDef.WPARAM(WinUserFlags.WA_ACTIVE.toLong()),
+            WinDef.LPARAM(0),
+        )
+        return true
+    }
+
     /** 只投递 WM_CLOSE，不阻塞调用线程。 */
     fun postClose(hwndValue: Long): Boolean {
         if (!isWindow(hwndValue)) return false
@@ -714,6 +726,8 @@ object Win32 {
 
 /** 使用显式常量，避免不同 JNA 版本中 WinUser 常量符号/可见性差异。 */
 private object WinUserFlags {
+    const val WM_ACTIVATE = 0x0006
+    const val WA_ACTIVE = 1
     const val WM_CLOSE = 0x0010
     const val SWP_NOSIZE = 0x0001
     const val SWP_NOMOVE = 0x0002

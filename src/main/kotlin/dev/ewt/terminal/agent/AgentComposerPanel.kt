@@ -1224,7 +1224,6 @@ private fun iconForChip(chip: AgentContextChip): Icon = when (chip.icon) {
     AgentChipIcon.CONSTANT -> AllIcons.Nodes.Constant
     AgentChipIcon.VARIABLE -> AllIcons.Nodes.Variable
     AgentChipIcon.PARAMETER -> AllIcons.Nodes.Parameter
-    AgentChipIcon.CARET -> AllIcons.General.Locate
     AgentChipIcon.SELECTION -> AllIcons.FileTypes.Text
     AgentChipIcon.WARNING -> AllIcons.General.Warning
     AgentChipIcon.FILES -> AllIcons.FileTypes.Any_type
