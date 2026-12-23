@@ -510,36 +510,50 @@ class TerminalSession(
      * 供智能体提示词投递使用：在会话后台线程确认目标窗口可见并聚焦到 WT InputSite。
      * 返回是否已确认「IDEA 在根窗口前台 + InputSite 已聚焦」；可由后台线程调用并等待结果。
      */
-    fun ensureInputFocusForSend(timeoutMs: Long = 1800L): Boolean {
-        if (closed) return false
-        val latch = CountDownLatch(1)
-        val version = focusVersion.incrementAndGet()
-        val before = Win32.foregroundFocus()
-        val owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
-        val result = AtomicBoolean(false)
+    fun ensureInputFocusForSend(timeoutMs: Long = 1800L, press: Long = TerminalFocusWatcher.pressSerial): Boolean {
+        // 弹窗关闭、宿主激活和原生焦点变更并非同时完成。仅在投递线程等待，不阻塞 EDT 或会话队列。
+        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        fun pending() = !closed && press == TerminalFocusWatcher.pressSerial && System.nanoTime() < deadline
         try {
+            while (pending()) {
+                val root = Win32.rootAncestor(hostHwnd)
+                val foreground = Win32.foregroundWindow()
+                if (isAliveForInput && root != null && (foreground == root || foreground == windowHwnd) &&
+                    Win32.visible(windowHwnd) && Win32.parentOf(windowHwnd) == hostHwnd) break
+                Thread.sleep(30)
+            }
+            if (!pending()) return false
+            val latch = CountDownLatch(1)
+            val version = focusVersion.get()
+            val before = Win32.foregroundFocus()
             executor.execute {
                 try {
-                    if (!closed) result.set(repairTerminalFocus {
-                        version == focusVersion.get() && Win32.foregroundFocus() == before &&
-                            owner === KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
-                    })
+                    if (pending() && !hasInputFocus()) repairTerminalFocus {
+                        val focus = Win32.foregroundFocus()
+                        pending() && version == focusVersion.get() &&
+                            (focus == before || focus == hostHwnd || Win32.isDescendantOf(focus, windowHwnd))
+                    }
                 } catch (t: Throwable) {
                     log.warn("EWT focus for send failed", t)
                 } finally {
                     latch.countDown()
                 }
             }
+            if (!latch.await(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)) return false
+            // 等待已提交的焦点请求生效，绝不循环 SetFocus。
+            while (pending()) {
+                if (hasInputFocus()) return true
+                if (version != focusVersion.get()) break
+                Thread.sleep(30)
+            }
+            log.info("EWT input not ready: wt=$windowHwnd root=${Win32.rootAncestor(hostHwnd)} " +
+                "foreground=${Win32.foregroundWindow()} focus=${Win32.foregroundFocus()} site=${Win32.findInputSite(windowHwnd)}")
+            return false
         } catch (_: RejectedExecutionException) {
             return false
-        }
-        return try {
-            latch.await(timeoutMs, TimeUnit.MILLISECONDS) && result.get() && hasInputFocus()
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
-            false
-        } finally {
-            focusVersion.compareAndSet(version, version + 1)
+            return false
         }
     }
 
@@ -579,7 +593,9 @@ class TerminalSession(
 
     internal fun hasInputFocus(): Boolean {
         val wt = windowHwnd
-        return isAliveForInput && Win32.visible(wt) && Win32.foregroundWindow() == Win32.rootAncestor(hostHwnd) &&
+        val foreground = Win32.foregroundWindow()
+        return isAliveForInput && Win32.visible(wt) && Win32.parentOf(wt) == hostHwnd &&
+            (foreground == Win32.rootAncestor(hostHwnd) || foreground == wt) &&
             Win32.isExpectedTerminalWindow(wt, windowPid, titleToken) &&
             Win32.findInputSite(wt) == Win32.foregroundFocus()
     }

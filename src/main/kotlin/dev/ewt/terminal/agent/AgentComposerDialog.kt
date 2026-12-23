@@ -1,5 +1,6 @@
 package dev.ewt.terminal.agent
 
+import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -37,6 +38,7 @@ class AgentComposerDialog(
 
     private val log = logger<AgentComposerDialog>()
 
+    private var submitting = false
     private val locations = DraftLocations(document, snapshot)
     private val composer = AgentComposerPanel(
         onSubmit = { submission -> submit(submission) },
@@ -100,7 +102,19 @@ class AgentComposerDialog(
     }
 
     private fun submit(submission: AgentComposerSubmission) {
-        if (project.isDisposed) return
+        if (submitting || project.isDisposed) return
+        submitting = true
+        // Enter 和鼠标走同一条平台事件队列，避免从 Swing 原始键盘回调直接修改文档。
+        ApplicationManager.getApplication().invokeLater {
+            try {
+                if (isShowing && !project.isDisposed) saveAndSend(submission)
+            } finally {
+                submitting = false
+            }
+        }
+    }
+
+    private fun saveAndSend(submission: AgentComposerSubmission) {
         val snapshot = submission.snapshot
         val refreshed = if (submission.includedKeys.isEmpty()) snapshot else {
             val file = FileDocumentManager.getInstance().getFile(document)

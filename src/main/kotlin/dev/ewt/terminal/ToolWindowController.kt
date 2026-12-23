@@ -230,7 +230,19 @@ class ToolWindowController(
             return
         }
         val revealed = revealSession(target)
-        AgentPromptDispatcher.submit(project, target, prompt, submission.task, revealed)
+        val press = TerminalFocusWatcher.pressSerial
+        val ready = Runnable {
+            ApplicationManager.getApplication().invokeLater {
+                if (!disposed && !project.isDisposed) {
+                    AgentPromptDispatcher.submit(project, target, prompt, submission.task, revealed, press)
+                }
+            }
+        }
+        if (revealed && placements[target] == Placement.TOOL_WINDOW) {
+            toolWindow.activate(ready, true, false)
+        } else {
+            ready.run()
+        }
         log.info(
             "EWT agent prompt queued: task=${submission.task}, target=${target.kind}, revealed=$revealed, " +
                 "file=${snapshot.currentFile.displayName}, selections=${snapshot.selections.size}, " +

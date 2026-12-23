@@ -6,6 +6,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.Project
 import dev.ewt.terminal.TerminalSession
+import dev.ewt.terminal.TerminalFocusWatcher
 import dev.ewt.terminal.win32.Win32Input
 import java.util.concurrent.Executors
 import java.util.concurrent.RejectedExecutionException
@@ -28,15 +29,14 @@ object AgentPromptDispatcher {
     }
 
     private const val NOTIFY_GROUP = "EWT Agent"
-    private const val REVEAL_SETTLE_MS = 320L
     private const val FOCUS_TIMEOUT_MS = 1800L
     private const val PASTE_SETTLE_MS = 700L
 
-    fun submit(project: Project, target: TerminalSession, prompt: String, task: AgentTask, revealed: Boolean) {
+    fun submit(project: Project, target: TerminalSession, prompt: String, task: AgentTask, revealed: Boolean, press: Long) {
         try {
             executor.execute {
                 try {
-                    deliver(project, target, prompt, task, revealed)
+                    deliver(project, target, prompt, task, revealed, press)
                 } catch (t: Throwable) {
                     log.warn("EWT agent dispatch failed: task=$task", t)
                     notifyUser(
@@ -102,8 +102,8 @@ object AgentPromptDispatcher {
         prompt: String,
         task: AgentTask,
         revealed: Boolean,
+        press: Long,
     ) {
-        if (revealed) sleepQuietly(REVEAL_SETTLE_MS) else sleepQuietly(150L)
         if (project.isDisposed) return
         if (target.isClosed) {
             notifyUser(
@@ -116,7 +116,8 @@ object AgentPromptDispatcher {
             return
         }
 
-        val focused = target.ensureInputFocusForSend(FOCUS_TIMEOUT_MS)
+        val focused = revealed && press == TerminalFocusWatcher.pressSerial &&
+            target.ensureInputFocusForSend(FOCUS_TIMEOUT_MS, press)
         if (!focused) {
             val copied = Win32Input.writeClipboardText(prompt)
             if (copied) {
@@ -155,7 +156,7 @@ object AgentPromptDispatcher {
         }
         val seqAfterWrite = Win32Input.clipboardSequenceNumber()
 
-        val sent = target.hasInputFocus() && Win32Input.sendCtrlV()
+        val sent = press == TerminalFocusWatcher.pressSerial && target.hasInputFocus() && Win32Input.sendCtrlV()
         if (!sent) {
             // 提示词留在剪贴板供手动粘贴
             notifyUser(

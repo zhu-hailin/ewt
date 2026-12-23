@@ -93,12 +93,10 @@ class AgentComposerPanel(
     private val chipsScroll = HorizontalScroll(chipsRow, CHIP_HEIGHT)
     private val noteArea = NoteTextArea()
     private val noteField = NoteField(noteArea) { focusInput() }
-    private val pillsRow = ScrollableRow()
-    private val pillsScroll = HorizontalScroll(pillsRow, CONTROL_HEIGHT)
+    private val pillsRow = TaskRow()
     private val addButton = GlyphButton(Glyph.PLUS, "添加更多上下文") { showAddMenu() }
     private val moreButton = GlyphButton(Glyph.MORE, "更多任务") { showTaskMenu() }
     private val sendButton = SendButton { submit() }
-    private var selectedPill: TaskPill? = null
 
     init {
         isOpaque = false
@@ -122,7 +120,7 @@ class AgentComposerPanel(
                     add(addButton)
                 }
                 add(addWrap, BorderLayout.WEST)
-                add(pillsScroll, BorderLayout.CENTER)
+                add(pillsRow, BorderLayout.CENTER)
                 val actions = JPanel().apply {
                     isOpaque = false
                     layout = BoxLayout(this, BoxLayout.X_AXIS)
@@ -163,10 +161,6 @@ class AgentComposerPanel(
         rebuildPills()
         isVisible = true
         chipsScroll.horizontalScrollBar.value = 0
-        val pill = selectedPill
-        if (pill != null) {
-            SwingUtilities.invokeLater { revealPill(pill) }
-        }
         revalidateComposer()
         SwingUtilities.invokeLater { focusInput() }
         // 工具窗口 show() 后焦点可能稍晚才落到 IDEA，补一次延迟聚焦。
@@ -228,7 +222,6 @@ class AgentComposerPanel(
     private fun dismissDraft() {
         closePopup()
         draft = null
-        selectedPill = null
         noteArea.text = ""
         noteArea.rows = 1
         chipsRow.removeAll()
@@ -307,12 +300,10 @@ class AgentComposerPanel(
     private fun rebuildPills() {
         val current = draft ?: return
         pillsRow.removeAll()
-        selectedPill = null
         val displayed = ArrayList<AgentTask>()
         displayed.addAll(PRIMARY_TASKS)
         if (current.task !in PRIMARY_TASKS) displayed.add(current.task)
-        for ((index, task) in displayed.withIndex()) {
-            if (index > 0) pillsRow.add(Box.createHorizontalStrut(JBUI.scale(PILL_GAP)))
+        for (task in displayed) {
             val pill = TaskPill(
                 label = task.menuTitle,
                 selected = task == current.task,
@@ -321,27 +312,33 @@ class AgentComposerPanel(
             )
             pill.toolTipText = taskTooltip(task, current.snapshot)
             pill.alignmentY = Component.CENTER_ALIGNMENT
-            if (task == current.task) selectedPill = pill
             pillsRow.add(pill)
         }
-        pillsRow.add(Box.createHorizontalGlue())
         pillsRow.revalidate()
         pillsRow.repaint()
-        val target = selectedPill
-        if (target != null) {
-            SwingUtilities.invokeLater { revealPill(target) }
-        }
     }
 
-    private fun revealPill(pill: TaskPill) {
-        if (pill.parent !== pillsRow) return
-        val rect = Rectangle(
-            pill.x - JBUI.scale(6),
-            0,
-            pill.width + JBUI.scale(12),
-            maxOf(1, pillsRow.height),
-        )
-        pillsRow.scrollRectToVisible(rect)
+    /** 为当前任务预留完整宽度，其余操作按顺序放入，溢出的操作仍在「更多」中。 */
+    private class TaskRow : JPanel(null) {
+        init { isOpaque = false }
+
+        override fun getPreferredSize() = Dimension(JBUI.scale(180), JBUI.scale(CONTROL_HEIGHT))
+
+        override fun doLayout() {
+            val gap = JBUI.scale(PILL_GAP)
+            val buttons = components.filterIsInstance<TaskPill>()
+            val selected = buttons.firstOrNull { it.selected }
+            var reserve = selected?.let { it.preferredSize.width + gap } ?: 0
+            var x = 0
+            for (button in buttons) {
+                if (button === selected) reserve = 0
+                val size = button.preferredSize
+                button.isVisible = x + size.width + reserve <= width
+                if (!button.isVisible) continue
+                button.setBounds(x, (height - size.height) / 2, size.width, size.height)
+                x += size.width + gap
+            }
+        }
     }
 
     private fun taskTooltip(task: AgentTask, snapshot: AgentContextSnapshot): String =
@@ -516,6 +513,8 @@ class AgentComposerPanel(
         fun bindSubmit(action: () -> Unit) {
             val key = "ewt-note-submit"
             inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, 0), key)
+            inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.SHIFT_DOWN_MASK),
+                javax.swing.text.DefaultEditorKit.insertBreakAction)
             inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.CTRL_DOWN_MASK), key)
             inputMap.put(KeyStroke.getKeyStroke(KeyEvent.VK_ENTER, InputEvent.META_DOWN_MASK), key)
             actionMap.put(key, object : AbstractAction() {
@@ -737,7 +736,7 @@ class AgentComposerPanel(
 
     private class TaskPill(
         private val label: String,
-        private var selected: Boolean,
+        val selected: Boolean,
         private var enabled: Boolean,
         private val onClick: () -> Unit,
     ) : JComponent() {

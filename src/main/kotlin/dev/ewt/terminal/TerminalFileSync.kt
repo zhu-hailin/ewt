@@ -3,6 +3,7 @@ package dev.ewt.terminal
 import com.intellij.notification.NotificationType
 import com.intellij.openapi.Disposable
 import com.intellij.openapi.application.ApplicationManager
+import com.intellij.openapi.application.WriteIntentReadAction
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileDocumentManager
@@ -70,7 +71,8 @@ internal class TerminalFileSync(private val project: Project, owner: Disposable)
                 if (!manager.isDocumentUnsaved(document)) return true
                 // 由 IDEA 检查磁盘版本、冲突队列和保存否决，绝不强制覆盖或重新加载。
                 try {
-                    manager.saveDocument(document)
+                    // Swing 的键盘 Action 在 EDT 上执行，但不一定持有平台写意图锁。
+                    WriteIntentReadAction.run { manager.saveDocument(document) }
                     if (file.isValid && !manager.isDocumentUnsaved(document)) return true
                 } catch (e: java.io.IOException) {
                     logger<TerminalFileSync>().warn("EWT document save failed", e)
