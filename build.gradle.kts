@@ -4,7 +4,7 @@ plugins {
 }
 
 group = "dev.ewt"
-version = "0.1.1"
+version = "0.2.0"
 
 repositories {
     mavenCentral()
@@ -25,6 +25,8 @@ dependencies {
         } else {
             intellijIdeaCommunity("2026.3")
         }
+        // Java PSI（PsiClass/PsiMethod/PsiField/PsiVariable 等），用于更精确的代码符号上下文。
+        bundledPlugin("com.intellij.java")
     }
     implementation("net.java.dev.jna:jna:5.19.1")
     implementation("net.java.dev.jna:jna-platform:5.19.1")

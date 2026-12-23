@@ -9,6 +9,7 @@
     ]]></description>
 
     <depends>com.intellij.modules.platform</depends>
+    <depends>com.intellij.modules.java</depends>
 
     <resource-bundle>messages.EmbeddedTerminalBundle</resource-bundle>
 
@@ -19,6 +20,8 @@
                     factoryClass="dev.ewt.terminal.EmbeddedTerminalToolWindowFactory"/>
 
         <fileEditorProvider implementation="dev.ewt.terminal.TerminalFileEditorProvider"/>
+
+        <notificationGroup id="EWT Agent" displayType="BALLOON"/>
     </extensions>
 
     <actions>
@@ -28,5 +31,13 @@
                 description="将该终端会话停靠回右侧 Embedded Windows Terminal 工具窗口，恢复为嵌入终端">
             <add-to-group group-id="EditorTabPopupMenu" anchor="first"/>
         </action>
+
+        <group id="Ewt.Agent.Menu"
+               class="dev.ewt.terminal.agent.AgentEditorPopupGroup"
+               text="交给智能体"
+               description="把当前代码上下文交给 Codex / Claude / OpenCode 终端会话"
+               popup="true">
+            <add-to-group group-id="EditorPopupMenu" anchor="first"/>
+        </group>
     </actions>
 </idea-plugin>

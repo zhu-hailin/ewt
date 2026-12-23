@@ -55,6 +55,7 @@ class ToolWindowController(
     private val ordinals = EnumMap<SessionKind, Int>(SessionKind::class.java)
 
     private var active: TerminalSession? = null
+    private var lastAgentSession: TerminalSession? = null
     private var titleAction: NewSessionTitleAction? = null
     private var disposed = false
 
@@ -152,6 +153,7 @@ class ToolWindowController(
         sessionInfo.remove(session)
         placements.remove(session)
         workspace.removeTab(session)
+        if (lastAgentSession === session) lastAgentSession = null
         session.close()
 
         if (wasActive) {
@@ -167,6 +169,7 @@ class ToolWindowController(
         if (disposed) return
         val previous = active
         active = session
+        if (session.kind != SessionKind.POWERSHELL) lastAgentSession = session
         if (previous != null && previous !== session && placements[previous] == Placement.TOOL_WINDOW) {
             previous.deactivate()
         }
@@ -174,6 +177,50 @@ class ToolWindowController(
         val host = hostHwnd
         if (host != 0L) session.setHost(host)
         session.activate()
+    }
+
+    /**
+     * 右键「交给智能体」的目标会话：优先最近激活的智能体会话，其次是右侧栏当前激活的智能体会话，
+     * 最后退化为任意存活的智能体会话；PowerShell 会话永远不作为目标。
+     */
+    fun resolveAgentTarget(): TerminalSession? {
+        if (disposed) return null
+        fun eligible(session: TerminalSession?): Boolean =
+            session != null && session.kind != SessionKind.POWERSHELL && !session.isClosed && sessionInfo.containsKey(session)
+
+        if (eligible(lastAgentSession)) return lastAgentSession
+        if (eligible(active)) return active
+        return sessionInfo.keys.lastOrNull { eligible(it) }
+    }
+
+    fun containsSession(session: TerminalSession): Boolean = !disposed && sessionInfo.containsKey(session)
+
+    /**
+     * 发送前把目标会话带到前台可输入状态（EDT）：工具窗口标签则切到该标签，编辑器标签页则选中该标签页。
+     * 不改变会话所在位置，也不重启终端进程。返回是否已成功展示。
+     */
+    fun revealSession(session: TerminalSession): Boolean {
+        if (disposed || session.isClosed || !sessionInfo.containsKey(session)) return false
+        return when (placements[session]) {
+            Placement.TOOL_WINDOW -> {
+                if (toolWindow.isDisposed) return false
+                if (!toolWindow.isVisible) toolWindow.show()
+                activateInToolWindow(session)
+                true
+            }
+            Placement.EDITOR -> {
+                val file = editorFiles[session] ?: return false
+                try {
+                    FileEditorManager.getInstance(project).openFile(file, true)
+                    session.activate()
+                    true
+                } catch (t: Throwable) {
+                    log.warn("EWT failed to reveal agent session in editor tab", t)
+                    false
+                }
+            }
+            null -> false
+        }
     }
 
     private fun toolWindowSessions(): List<TerminalSession> =
@@ -226,6 +273,7 @@ class ToolWindowController(
         val order = toolWindowSessions()
         val index = order.indexOf(session)
         val wasActive = active === session
+        if (session.kind != SessionKind.POWERSHELL) lastAgentSession = session
 
         placements[session] = Placement.EDITOR
         workspace.removeTab(session)
@@ -246,6 +294,7 @@ class ToolWindowController(
 
     fun onEditorCanvasAvailable(session: TerminalSession, hwnd: Long) {
         if (disposed || placements[session] != Placement.EDITOR) return
+        if (session.kind != SessionKind.POWERSHELL) lastAgentSession = session
         session.setHost(hwnd)
         session.activate()
     }
@@ -265,6 +314,7 @@ class ToolWindowController(
 
     fun onEditorSelected(session: TerminalSession) {
         if (disposed || placements[session] != Placement.EDITOR) return
+        if (session.kind != SessionKind.POWERSHELL) lastAgentSession = session
         session.requestFocusFromHost()
     }
 
@@ -308,6 +358,7 @@ class ToolWindowController(
             editorFiles.remove(session)
             placements.remove(session)
             sessionInfo.remove(session)
+            if (lastAgentSession === session) lastAgentSession = null
             session.close()
             log.info("EWT editor tab closed; terminal session closed")
         }
@@ -396,6 +447,7 @@ class ToolWindowController(
         sessionInfo.clear()
         placements.clear()
         active = null
+        lastAgentSession = null
         sessions.forEach { it.close() }
 
         if (!toolWindow.isDisposed) {
@@ -428,6 +480,14 @@ class EmbeddedTerminalProjectService(private val project: Project) : Disposable 
         controllers[toolWindow] = controller
         controller.attach()
     }
+
+    /** 项目内当前可用的智能体会话（最近激活优先）；没有时返回 null。 */
+    fun resolveAgentTarget(): TerminalSession? =
+        controllers.values.firstNotNullOfOrNull { it.resolveAgentTarget() }
+
+    /** 发送前把目标会话带到前台（工具窗口标签或编辑器标签页）。 */
+    fun revealAgentSession(session: TerminalSession): Boolean =
+        controllers.values.firstOrNull { it.containsSession(session) }?.revealSession(session) ?: false
 
     override fun dispose() {
         val snapshot = controllers.values.toList()

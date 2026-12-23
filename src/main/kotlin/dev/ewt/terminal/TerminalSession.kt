@@ -440,31 +440,66 @@ class TerminalSession(
         }
     }
 
+    /** 当前是否存活、已嵌入并处于激活可见状态，可作为输入投递目标。 */
+    val isAliveForInput: Boolean
+        get() = !closed && embedded && active && !parked
+
+    /**
+     * 供智能体提示词投递使用：在会话后台线程确认目标窗口可见并聚焦到 WT InputSite。
+     * 返回是否已确认「IDEA 在根窗口前台 + InputSite 已聚焦」；可由后台线程调用并等待结果。
+     */
+    fun ensureInputFocusForSend(timeoutMs: Long = 1800L): Boolean {
+        if (closed) return false
+        val latch = CountDownLatch(1)
+        val result = AtomicBoolean(false)
+        try {
+            executor.execute {
+                try {
+                    if (!closed) result.set(repairTerminalFocus())
+                } catch (t: Throwable) {
+                    log.warn("EWT focus for send failed", t)
+                } finally {
+                    latch.countDown()
+                }
+            }
+        } catch (_: RejectedExecutionException) {
+            return false
+        }
+        return try {
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS) && result.get()
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+    }
+
     /**
      * 仅在后台会话线程执行。把 IDEA UI 线程与 WT InputSite 线程的输入队列挂接并聚焦 InputSite，
      * 使 TSF 输入法（微软拼音等）和普通键盘输入在跨进程嵌入的终端中正常工作。
+     *
+     * @return 当前是否已确认 IDEA 根窗口在前后、WT InputSite 已获得键盘焦点。
      */
-    private fun repairTerminalFocus() {
-        if (closed || !embedded || !active) return
+    private fun repairTerminalFocus(): Boolean {
+        if (closed || !embedded || !active || parked) return false
         val wt = windowHwnd
         val host = hostHwnd
-        if (wt == 0L || host == 0L || !Win32.isExpectedTerminalWindow(wt, windowPid, titleToken)) return
-        val root = Win32.rootAncestor(host) ?: return
+        if (wt == 0L || host == 0L || !Win32.isExpectedTerminalWindow(wt, windowPid, titleToken)) return false
+        val root = Win32.rootAncestor(host) ?: return false
         val inputSite = Win32.findInputSite(wt)
         if (inputSite == null) {
             log.warn("EWT InputSite child not found for wt=0x${java.lang.Long.toHexString(wt)}; fallback to WT window focus")
             Win32.focusChildIfHostRootIsForeground(host, wt)
-            return
+            return false
         }
 
         val foreground = Win32.foregroundWindow()
         val allowed = foreground == 0L || foreground == root || foreground == wt || foreground == host ||
             Win32.isDescendantOf(foreground, root)
-        if (!allowed) return
+        if (!allowed) return false
 
         // 已经稳定处于“IDEA 前台 + InputSite 聚焦”时无需重复系统调用。
         if (bridgeAttached && (foreground == root || foreground == wt) && Win32.isInputSiteFocused(inputSite)) {
-            return
+            return true
         }
 
         val result = Win32.attachFocusBridge(
@@ -479,7 +514,7 @@ class TerminalSession(
                 "EWT focus bridge not applied: foregroundOk=${result.foregroundOk}, " +
                     "inputFocused=${result.inputFocused}, alreadyAttached=$bridgeAttached"
             )
-            return
+            return false
         }
         if (!bridgeAttached) {
             bridgeAttached = true
@@ -492,6 +527,7 @@ class TerminalSession(
         } else {
             log.info("EWT focus bridge re-applied: foregroundOk=${result.foregroundOk}, inputFocused=${result.inputFocused}")
         }
+        return result.attached && result.foregroundOk && Win32.isInputSiteFocused(inputSite)
     }
 
     private fun detachFocusBridge() {
