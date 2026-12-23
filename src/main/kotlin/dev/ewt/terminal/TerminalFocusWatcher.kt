@@ -115,7 +115,18 @@ object TerminalFocusWatcher {
                 break
             }
         }
-        val matched = target ?: return
+        if (target == null) {
+            // 焦点离开所有嵌入的 WT（例如回到 IDEA 编辑器/对话框）时立即释放输入队列挂接；
+            // 否则 IDEA 里的键盘输入仍会经共享队列被 Windows Terminal 看到并触发 ShowCursor(FALSE) 隐藏系统指针。
+            val previous = synchronized(this) {
+                val old = activeSession
+                activeSession = null
+                old
+            }
+            previous?.requestFocusDetach()
+            return
+        }
+        val matched = target
         val previous = synchronized(this) {
             val old = activeSession
             activeSession = matched

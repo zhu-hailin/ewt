@@ -261,15 +261,14 @@ class TerminalSession(
     }
 
     /**
-     * Windows Terminal 在键盘输入时调用 ShowCursor(FALSE) 隐藏鼠标指针（系统“打字时隐藏指针”开启时），
-     * 只会在收到 WM_ACTIVATE / 指针更新时 ShowCursor(TRUE)。嵌入成子窗口后切换会话标签不会收到真正的
-     * WM_ACTIVATE，指针偶尔会一直隐藏；这里补发一条 WM_ACTIVATE 让 WT 解除隐藏。
+     * 让 Windows Terminal 解除“输入时隐藏鼠标指针”：WT 只在 WM_ACTIVATE / 指针更新时调用 ShowCursor(TRUE)。
+     * 仅在会话处于激活嵌入状态时补发 WM_ACTIVATE；返回是否已发送。
      */
-    fun restoreMouseCursor() {
-        if (closed || !embedded || parked) return
+    fun restoreMouseCursor(): Boolean {
+        if (closed || !embedded || parked || !active) return false
         val wt = windowHwnd
-        if (wt == 0L || !Win32.isExpectedTerminalWindow(wt, windowPid, titleToken)) return
-        Win32.postWindowActivated(wt)
+        if (wt == 0L || !Win32.isExpectedTerminalWindow(wt, windowPid, titleToken)) return false
+        return Win32.postWindowActivated(wt)
     }
 
     private fun applyInactiveState() {
@@ -412,6 +411,7 @@ class TerminalSession(
             embedded = true
         }
         log.info("EWT embedded: wt=0x${java.lang.Long.toHexString(found.hwnd)} -> host=0x${java.lang.Long.toHexString(host)}")
+        TerminalCursorGuard.register(this)
 
         // 注册焦点监听后再做首次焦点桥接；后续用户点击 / 切回终端由 WinEvent 事件驱动。
         TerminalFocusWatcher.register(found.hwnd, this)
@@ -646,6 +646,7 @@ class TerminalSession(
     fun close() {
         if (closed) return
         closed = true
+        TerminalCursorGuard.unregister(this)
         val wt = windowHwnd
         if (wt != 0L) TerminalFocusWatcher.unregister(wt)
         // 先在 EDT 上非阻塞地投递 WM_CLOSE，随后由后台线程做等待与兜底清理。

@@ -1,5 +1,7 @@
 package dev.ewt.terminal.win32
 
+import com.sun.jna.Library
+import com.sun.jna.Memory
 import com.sun.jna.Native
 import com.sun.jna.Pointer
 import com.sun.jna.platform.win32.GDI32
@@ -16,6 +18,35 @@ import com.sun.jna.ptr.IntByReference
 object Win32 {
     const val WT_WINDOW_CLASS = "CASCADIA_HOSTING_WINDOW_CLASS"
     private const val AWT_CANVAS_CLASS = "SunAwtCanvas"
+
+    interface CursorUser32 : Library {
+        fun GetCursorInfo(pci: Pointer): Boolean
+    }
+
+    private val cursorApi: CursorUser32? by lazy {
+        try {
+            Native.load("user32", CursorUser32::class.java)
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    /**
+     * 当前系统鼠标指针是否处于显示状态（CURSORINFO.dwFlags & CURSOR_SHOWING）。
+     * 无法读取时保守返回 true，避免误触发恢复逻辑。
+     */
+    fun isCursorShowing(): Boolean {
+        val api = cursorApi ?: return true
+        return try {
+            val size = if (Native.POINTER_SIZE == 8) 24 else 20
+            val buffer = Memory(size.toLong())
+            buffer.setInt(0, size)
+            if (!api.GetCursorInfo(buffer)) return true
+            (buffer.getInt(4) and 0x0001) != 0
+        } catch (_: Throwable) {
+            true
+        }
+    }
 
     private const val GWL_STYLE = -16
     private const val GWL_EXSTYLE = -20
