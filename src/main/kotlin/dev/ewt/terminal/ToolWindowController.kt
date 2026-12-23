@@ -24,7 +24,6 @@ import java.awt.Component
 import java.awt.Point
 import java.nio.file.Files
 import java.nio.file.Path
-import java.util.EnumMap
 import javax.swing.JComponent
 
 /**
@@ -52,7 +51,6 @@ class ToolWindowController(
     private val placements = HashMap<TerminalSession, Placement>()
     private val editorFiles = HashMap<TerminalSession, TerminalSessionVirtualFile>()
     private val dockingSessions = HashSet<TerminalSession>()
-    private val ordinals = EnumMap<SessionKind, Int>(SessionKind::class.java)
 
     private var active: TerminalSession? = null
     private var lastAgentSession: TerminalSession? = null
@@ -130,7 +128,8 @@ class ToolWindowController(
     fun openNewSession(kind: SessionKind) {
         if (disposed) return
         val session = TerminalSession(kind, resolveWorkingDirectory(), ::showError)
-        val title = nextTabTitle(kind)
+        // 会话标签只显示智能体/终端名称，不追加序号。
+        val title = kind.displayName
         sessionInfo[session] = SessionInfo(kind, title)
         placements[session] = Placement.TOOL_WINDOW
         workspace.addTab(session, kind, title)
@@ -398,12 +397,6 @@ class ToolWindowController(
     // ---------------------------------------------------------------------
     // 基础辅助 / 生命周期
     // ---------------------------------------------------------------------
-
-    private fun nextTabTitle(kind: SessionKind): String {
-        val n = (ordinals[kind] ?: 0) + 1
-        ordinals[kind] = n
-        return if (n == 1) kind.displayName else "${kind.displayName} $n"
-    }
 
     private fun resolveWorkingDirectory(): String {
         val projectDir = project.guessProjectDir()?.toNioPath()?.toString() ?: project.basePath
