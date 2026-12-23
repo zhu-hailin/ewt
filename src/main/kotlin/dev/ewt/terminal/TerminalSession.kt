@@ -5,6 +5,7 @@ import com.intellij.openapi.diagnostic.logger
 import com.sun.jna.platform.win32.Advapi32Util
 import com.sun.jna.platform.win32.WinReg
 import dev.ewt.terminal.win32.Win32
+import java.awt.EventQueue
 import java.awt.KeyboardFocusManager
 import java.nio.file.Files
 import java.nio.file.Path
@@ -282,16 +283,34 @@ class TerminalSession(
         }
     }
 
+    // WT 点击可能根本不产生焦点事件。先让 AWT 知道已离开编辑器，再由 Canvas
+    // focusGained 交给当前 InputSite。Canvas 已有焦点或请求被拒绝时直接走原生路径。
+    internal fun onNativePress(serial: Long) {
+        val host = hostHwnd
+        val wt = windowHwnd
+        val version = focusVersion.get()
+        EventQueue.invokeLater {
+            if (serial != TerminalFocusWatcher.pressSerial || version != focusVersion.get() ||
+                !isAliveForInput || hostHwnd != host || windowHwnd != wt ||
+                !Win32.visible(wt) || Win32.parentOf(wt) != host ||
+                Win32.rootAncestor(host) != Win32.foregroundWindow() ||
+                !Win32.isDescendantOf(Win32.windowAtPointer(), wt)) return@invokeLater
+            if (!TerminalCanvas.focusHost(host)) requestFocusFromHost()
+        }
+    }
+
     /** 选中标签或宿主取得焦点时才允许主动聚焦。后台任务排队期间用户可能已经离开。 */
     fun requestFocusFromHost() {
         if (closed) return
         val version = focusVersion.incrementAndGet()
+        val press = TerminalFocusWatcher.pressSerial
         val owner = KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner
         val before = Win32.foregroundFocus()
         submit("focus") {
             repairTerminalFocus {
                 val current = Win32.foregroundFocus()
-                version == focusVersion.get() && owner === KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner &&
+                press == TerminalFocusWatcher.pressSerial && version == focusVersion.get() &&
+                    owner === KeyboardFocusManager.getCurrentKeyboardFocusManager().focusOwner &&
                     (current == before || Win32.isDescendantOf(current, windowHwnd))
             }
         }

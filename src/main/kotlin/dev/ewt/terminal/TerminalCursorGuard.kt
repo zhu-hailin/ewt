@@ -32,15 +32,21 @@ object TerminalCursorGuard {
 
     private fun loop() {
         val attempts = mutableMapOf<Long, Int>()
+        var down = false
         var lastTick: Int? = null
         var lastAttempt = 0L
         while (true) {
             try {
-                Thread.sleep(POLL_MS)
+                Thread.sleep(if (sessions.isEmpty()) 100L else POLL_MS)
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
                 return
             }
+            // 跨进程的 WT 子窗口点击不会送达 AWT MouseListener。
+            // 只认按下沿，按住拖动、划过终端、释放都不能改变焦点。
+            val pressed = sessions.isNotEmpty() && Win32.primaryButtonDown()
+            if (pressed && !down) TerminalFocusWatcher.onPrimaryPress()
+            down = pressed
             if (sessions.isEmpty() || Win32.isCursorShowing()) {
                 attempts.clear()
                 continue
@@ -65,5 +71,5 @@ object TerminalCursorGuard {
         }
     }
 
-    private const val POLL_MS = 30L
+    private const val POLL_MS = 15L
 }

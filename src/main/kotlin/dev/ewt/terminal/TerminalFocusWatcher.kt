@@ -108,6 +108,21 @@ object TerminalFocusWatcher {
         log.info("EWT focus watcher message loop ended")
     }
 
+    // 先作废上一次点击尚未执行的请求，包括点击编辑器但原生焦点 HWND 没有变化的情况。
+    @Volatile
+    var pressSerial = 0L
+        private set
+
+    internal fun onPrimaryPress() {
+        val serial = ++pressSerial
+        val foreground = Win32.foregroundWindow()
+        if (foreground == 0L || sessions.keys.none { Win32.rootAncestor(it) == foreground }) return
+        val hit = Win32.windowAtPointer()
+        sessions.entries.firstOrNull { (wt, session) ->
+            session.isAliveForInput && Win32.visible(wt) && Win32.isDescendantOf(hit, wt)
+        }?.value?.onNativePress(serial)
+    }
+
     private fun dispatchFocus(focusHwnd: Long) {
         if (sessions.isEmpty()) return
         // 事件可能已排队过时，且辅助功能事件的 HWND 不一定是键盘焦点。

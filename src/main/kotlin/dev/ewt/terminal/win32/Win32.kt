@@ -21,6 +21,7 @@ object Win32 {
 
     interface CursorUser32 : Library {
         fun GetCursorInfo(pci: Pointer): Boolean
+        fun WindowFromPoint(point: WinDef.POINT.ByValue): WinDef.HWND?
     }
 
     private val cursorApi: CursorUser32? by lazy {
@@ -648,6 +649,19 @@ object Win32 {
         }
         User32.INSTANCE.EnumWindows(topCallback, null)
         return count
+    }
+
+    fun primaryButtonDown(): Boolean {
+        val api = User32.INSTANCE
+        val key = if (api.GetSystemMetrics(23) == 0) 1 else 2 // SM_SWAPBUTTON
+        return api.GetAsyncKeyState(key) < 0
+    }
+
+    // 与 GetCursorPos 使用同一 Win32 坐标系，避免混合 DPI 下按 Swing 边界误判。
+    fun windowAtPointer(): Long {
+        val point = WinDef.POINT()
+        if (!User32.INSTANCE.GetCursorPos(point)) return 0L
+        return cursorApi?.WindowFromPoint(WinDef.POINT.ByValue(point.x, point.y))?.let(::raw) ?: 0L
     }
 
     fun lastInputTick(): Int? {
