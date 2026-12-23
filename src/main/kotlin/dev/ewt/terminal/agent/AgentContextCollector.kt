@@ -29,19 +29,21 @@ import dev.ewt.terminal.TerminalSessionVirtualFile
 
 /**
  * 从当前编辑器采集「交给智能体」的上下文快照：
- * 当前文件、选区（可多个）、光标位置与周边代码、当前符号、IDE 警告、其他已打开文件。
+ * 当前文件、选区（可多个）、光标位置、当前符号、IDE 警告、其他已打开文件。
  *
- * 必须在读操作（ReadAction）内、EDT 上调用；每一块独立 try/catch，任何一块失败都降级而不是整体失败。
+ * 智能体可以自己读取项目文件，因此默认只采集元信息（路径/行列/符号名/警告）；
+ * 只有用户显式选中的代码才内联文本片段。必须在读操作（ReadAction）内、EDT 上调用；
+ * 每一块独立 try/catch，任何一块失败都降级而不是整体失败。
  */
 object AgentContextCollector {
     private val log = logger<AgentContextCollector>()
 
     fun collect(project: Project, editor: Editor, virtualFile: VirtualFile, document: Document): AgentContextSnapshot? {
         if (editor.isDisposed || !virtualFile.isValid || virtualFile.isDirectory) return null
-        val text = try {
-            document.text
+        try {
+            document.textLength
         } catch (t: Throwable) {
-            log.warn("EWT agent context: cannot read document text", t)
+            log.warn("EWT agent context: cannot read document", t)
             return null
         }
         val baseDir = try {
@@ -64,6 +66,7 @@ object AgentContextCollector {
             null
         }
         val caret = collectCaret(editor, document)
+        val (snippetText, snippetStartLine, snippetEndLine) = collectCaretSnippet(document, caret.offset)
         val warnings = try {
             collectWarnings(project, document)
         } catch (t: Throwable) {
@@ -78,14 +81,13 @@ object AgentContextCollector {
             log.warn("EWT agent context: open files collection failed", t)
             emptyList()
         }
-        val smallFileText = if (currentFile.lineCount <= 120 && text.length <= 12000) text else null
 
         return AgentContextSnapshot(
-            projectName = project.name,
-            basePath = baseDir?.path ?: project.basePath,
             currentFile = currentFile,
-            smallFileText = smallFileText,
             caret = caret,
+            snippetText = snippetText,
+            snippetStartLine = snippetStartLine,
+            snippetEndLine = snippetEndLine,
             selections = selections,
             symbol = symbol,
             caretWarnings = caretWarnings,
@@ -94,7 +96,7 @@ object AgentContextCollector {
         )
     }
 
-    // ------------------------------------------------------------------ 选区
+    // ------------------------------------------------------------------ 选区（唯一会内联文本的上下文）
 
     private fun collectSelections(editor: Editor, document: Document): List<AgentSelection> {
         val len = document.textLength
@@ -147,7 +149,7 @@ object AgentContextCollector {
         return result
     }
 
-    // ------------------------------------------------------------------ 光标
+    // ------------------------------------------------------------------ 光标（仅位置）
 
     private fun collectCaret(editor: Editor, document: Document): AgentCaret {
         val offset = try {
@@ -157,45 +159,34 @@ object AgentContextCollector {
         }
         val lineIdx = document.getLineNumber(offset)
         val lineStart = document.getLineStartOffset(lineIdx)
-        val lineEnd = document.getLineEndOffset(lineIdx)
-        val lineText = safeText(document, lineStart, lineEnd)
-        val column = offset - lineStart + 1
-        val cut = column.coerceIn(1, lineText.length + 1) - 1
-        val before = lineText.substring(0, cut.coerceIn(0, lineText.length))
-        val after = lineText.substring(cut.coerceIn(0, lineText.length))
-        val (nearText, nearStart, nearEnd) = contextAround(document, lineIdx, 3)
-        val (wideText, wideStart, wideEnd) = contextAround(document, lineIdx, 40)
         return AgentCaret(
             line = lineIdx + 1,
-            column = column,
+            column = offset - lineStart + 1,
             offset = offset,
-            lineText = lineText,
-            beforeText = before,
-            afterText = after,
-            contextText = nearText,
-            contextStartLine = nearStart,
-            contextEndLine = nearEnd,
-            wideContextText = wideText,
-            wideContextStartLine = wideStart,
-            wideContextEndLine = wideEnd,
         )
     }
 
-    private fun contextAround(document: Document, lineIdx: Int, radius: Int): Triple<String, Int, Int> {
-        val startLine = (lineIdx - radius).coerceAtLeast(0)
-        val endLine = (lineIdx + radius).coerceAtMost((document.lineCount - 1).coerceAtLeast(0))
-        val startOffset = document.getLineStartOffset(startLine)
-        val endOffset = document.getLineEndOffset(endLine)
-        return Triple(safeText(document, startOffset, endOffset), startLine + 1, endLine + 1)
+    /** 仅取光标上下有限行作为当前位置的代码片段，避免把整个类/文件灌给智能体。 */
+    private fun collectCaretSnippet(document: Document, offset: Int): Triple<String, Int, Int> {
+        val lineIdx = try {
+            document.getLineNumber(offset.coerceIn(0, document.textLength))
+        } catch (_: Throwable) {
+            0
+        }
+        val lineCount = (document.lineCount).coerceAtLeast(1)
+        val startLine = (lineIdx - SNIPPET_RADIUS).coerceAtLeast(0)
+        val endLine = (lineIdx + SNIPPET_RADIUS).coerceAtMost(lineCount - 1)
+        val text = try {
+            val startOffset = document.getLineStartOffset(startLine)
+            val endOffset = document.getLineEndOffset(endLine)
+            if (endOffset > startOffset) document.getText(TextRange(startOffset, endOffset)) else ""
+        } catch (_: Throwable) {
+            ""
+        }
+        return Triple(text, startLine + 1, endLine + 1)
     }
 
-    private fun safeText(document: Document, start: Int, end: Int): String = try {
-        if (end > start) document.getText(TextRange(start, end)) else ""
-    } catch (_: Throwable) {
-        ""
-    }
-
-    // ------------------------------------------------------------------ 符号
+    // ------------------------------------------------------------------ 符号（仅名称/位置，不内联代码）
 
     private fun collectSymbol(editor: Editor, document: Document, psiFile: PsiFile?, virtualFile: VirtualFile): AgentSymbol? {
         if (psiFile == null) return null
@@ -232,7 +223,6 @@ object AgentContextCollector {
 
         var kind = SymbolKind.OTHER
         var label = "symbol $name"
-        var ownerSimple: String? = null
         var ownerQualified: String? = null
         when (named) {
             is PsiClass -> {
@@ -247,17 +237,14 @@ object AgentContextCollector {
                     else -> "class"
                 }
                 label = "$prefix $name"
-                ownerSimple = named.containingClass?.name
                 ownerQualified = named.containingClass?.qualifiedName
             }
             is PsiMethod -> {
                 kind = SymbolKind.METHOD
                 label = "method $name()"
-                ownerSimple = named.containingClass?.name
                 ownerQualified = named.containingClass?.qualifiedName
             }
             is PsiField -> {
-                ownerSimple = named.containingClass?.name
                 ownerQualified = named.containingClass?.qualifiedName
                 if (named.hasModifierProperty(PsiModifier.STATIC) && named.hasModifierProperty(PsiModifier.FINAL)) {
                     kind = SymbolKind.CONSTANT
@@ -291,26 +278,17 @@ object AgentContextCollector {
         if (end <= start) return null
         val startLineIdx = document.getLineNumber(start)
         val endLineIdx = document.getLineNumber((end - 1).coerceAtLeast(start))
-        val symbolText = safeText(document, start, end)
-        if (symbolText.isBlank()) return null
         return AgentSymbol(
             label = label,
-            name = name,
-            ownerSimpleName = ownerSimple,
             ownerQualifiedName = ownerQualified,
-            kind = kind,
-            startOffset = start,
-            endOffset = end,
             startLine = startLineIdx + 1,
             endLine = endLineIdx + 1,
-            text = symbolText,
         )
     }
 
-    // ------------------------------------------------------------------ 警告
+    // ------------------------------------------------------------------ IDE 警告（仅描述/位置）
 
     private fun collectWarnings(project: Project, document: Document): List<AgentWarning> {
-        val text = document.text
         val result = ArrayList<AgentWarning>()
         val highlights = try {
             DaemonCodeAnalyzerImpl.getHighlights(document, HighlightSeverity.WEAK_WARNING, project)
@@ -329,18 +307,16 @@ object AgentContextCollector {
                 }
                 val desc = hi.description?.trim().orEmpty()
                 if (desc.isEmpty()) continue
-                val start = hi.startOffset.coerceIn(0, text.length)
-                val end = hi.endOffset.coerceIn(start, text.length)
+                val start = hi.startOffset.coerceIn(0, document.textLength)
+                val end = hi.endOffset.coerceIn(start, document.textLength)
                 val lineIdx = document.getLineNumber(start)
                 val lineStart = document.getLineStartOffset(lineIdx)
-                val lineEnd = document.getLineEndOffset(lineIdx)
                 val label = when {
                     severity >= HighlightSeverity.ERROR -> "Error"
                     severity >= HighlightSeverity.WARNING -> "Warning"
                     severity >= HighlightSeverity.WEAK_WARNING -> "Weak Warning"
                     else -> "Info"
                 }
-                val lineText = safeText(document, lineStart, lineEnd).trimEnd()
                 result.add(
                     AgentWarning(
                         severity = label,
@@ -350,7 +326,6 @@ object AgentContextCollector {
                         endOffset = end,
                         line = lineIdx + 1,
                         column = start - lineStart + 1,
-                        lineText = lineText,
                     ),
                 )
             } catch (_: Throwable) {
@@ -400,7 +375,7 @@ object AgentContextCollector {
         )
     }
 
-    // ------------------------------------------------------------------ 文件
+    // ------------------------------------------------------------------ 文件引用
 
     private fun collectOtherOpenFiles(project: Project, current: VirtualFile, baseDir: VirtualFile?): List<AgentFileRef> {
         val open = try {
@@ -490,4 +465,5 @@ object AgentContextCollector {
 
     private const val MAX_SELECTIONS = 10
     private const val MAX_OPEN_FILES = 12
+    private const val SNIPPET_RADIUS = 10
 }

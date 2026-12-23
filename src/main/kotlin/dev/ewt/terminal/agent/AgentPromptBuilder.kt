@@ -3,18 +3,25 @@ package dev.ewt.terminal.agent
 /**
  * 把任务指令 + 编辑器上下文快照装配成一段英文 Markdown 提示词。
  *
- * 纯函数、无 IDE 依赖，便于单独测试。只包含任务与代码上下文（文件/选区/符号/光标/警告/其他打开文件路径），
- * 不附加身份设定、项目名、工作目录等无关信息；输出顺序固定：Task → Context。
+ * 纯函数、无 IDE 依赖，便于单独测试。只包含任务与代码上下文定位信息：
+ * 文件路径、光标行列、当前符号名与行范围、IDE 警告、其他打开文件路径，以及用户显式选中的代码片段。
+ * 不内联未选中的符号/类/文件源码（智能体会根据路径自行读取），也不包含身份设定或项目/工作目录等无关信息。
  */
 object AgentPromptBuilder {
 
-    fun build(task: AgentTask, snapshot: AgentContextSnapshot): String {
+    fun build(task: AgentTask, snapshot: AgentContextSnapshot, userNote: String? = null): String {
         val sb = StringBuilder()
         val file = snapshot.currentFile
         val fenceLang = file.language.orEmpty()
 
         sb.append("## Task\n")
         sb.append(task.instruction).append("\n\n")
+
+        val note = userNote?.let { normalizeText(it).trim() }.orEmpty()
+        if (note.isNotEmpty()) {
+            sb.append("## Additional instructions\n")
+            sb.append(note).append("\n\n")
+        }
 
         sb.append("## Context\n")
         sb.append("- File: `").append(file.relativePath).append("` (")
@@ -24,128 +31,81 @@ object AgentPromptBuilder {
         if (!file.inProject) sb.append(", outside project")
         sb.append(")\n")
 
-        // 1. All selections
-        val selections = snapshot.selections
-        for (sel in selections) {
-            sb.append("\n### Selection ").append(sel.number).append(" - `").append(file.displayName).append("` ")
-            sb.append(lineRangeLabel(sel.startLine, sel.endLine))
-            sb.append(" (offset ").append(sel.startOffset).append("-").append(sel.endOffset).append(")\n")
-            appendCodeBlock(
-                sb = sb,
-                code = truncateCode(
-                    sel.text,
-                    maxChars = MAX_SELECTION_CHARS,
-                    maxLines = MAX_SELECTION_LINES,
-                    note = "full selection in `${file.relativePath}` ${lineRangeLabel(sel.startLine, sel.endLine)}",
-                ),
-                language = fenceLang,
-            )
-        }
-
-        // 2. Without selections: current symbol, or full content for small files
-        val symbol = snapshot.symbol
-        if (selections.isEmpty()) {
-            if (symbol != null) {
-                sb.append("\n### Symbol - ").append(symbol.label)
-                val owner = symbol.ownerQualifiedName ?: symbol.ownerSimpleName
-                if (!owner.isNullOrBlank()) sb.append(" (`").append(owner).append("`)")
-                sb.append("\nLocation: `").append(file.displayName).append("` ")
-                    .append(lineRangeLabel(symbol.startLine, symbol.endLine))
-                    .append(" (offset ").append(symbol.startOffset).append("-").append(symbol.endOffset).append(")\n")
-                appendCodeBlock(
-                    sb = sb,
-                    code = truncateCode(
-                        symbol.text,
-                        maxChars = MAX_SYMBOL_CHARS,
-                        maxLines = MAX_SYMBOL_LINES,
-                        note = "full symbol in `${file.relativePath}` ${lineRangeLabel(symbol.startLine, symbol.endLine)}",
-                    ),
-                    language = fenceLang,
-                )
-            } else if (snapshot.smallFileText != null) {
-                sb.append("\n### File content - `").append(file.relativePath).append("` (")
-                    .append(lineRangeLabel(1, file.lineCount)).append(")\n")
-                appendCodeBlock(
-                    sb = sb,
-                    code = truncateCode(
-                        snapshot.smallFileText,
-                        maxChars = MAX_FILE_CHARS,
-                        maxLines = MAX_FILE_LINES,
-                        note = "full file in `${file.relativePath}`",
-                    ),
-                    language = fenceLang,
-                )
-            }
-        }
-
-        // 3. Caret location and nearby code (completion uses a larger window)
         val caret = snapshot.caret
-        val containingSymbol = symbol?.takeIf { caret.offset in it.startOffset..it.endOffset }
-        sb.append("\n### Caret - line ").append(caret.line).append(", column ").append(caret.column)
-            .append(" (offset ").append(caret.offset).append(")")
-        if (containingSymbol != null) {
-            sb.append(", inside ").append(containingSymbol.label)
-        }
-        sb.append("\n")
-        if (task == AgentTask.COMPLETE) {
-            sb.append("Text before caret: `").append(inlineCode(caret.beforeText.ifEmpty { "(start of line)" })).append("`; ")
-            sb.append("text after caret: `").append(inlineCode(caret.afterText.ifEmpty { "(end of line)" })).append("`\n")
-            sb.append("Code around caret (").append(lineRangeLabel(caret.wideContextStartLine, caret.wideContextEndLine))
-                .append(", for completion):\n")
-            appendCodeBlock(
-                sb = sb,
-                code = truncateCode(
-                    caret.wideContextText,
-                    maxChars = MAX_WIDE_CONTEXT_CHARS,
-                    maxLines = MAX_WIDE_CONTEXT_LINES,
-                    note = "full content in `${file.relativePath}` ${lineRangeLabel(caret.wideContextStartLine, caret.wideContextEndLine)}",
-                ),
-                language = fenceLang,
-            )
-        } else {
-            sb.append("Nearby code (").append(lineRangeLabel(caret.contextStartLine, caret.contextEndLine)).append("):\n")
-            appendCodeBlock(
-                sb = sb,
-                code = truncateCode(
-                    caret.contextText,
-                    maxChars = MAX_NEAR_CONTEXT_CHARS,
-                    maxLines = MAX_NEAR_CONTEXT_LINES,
-                    note = "full content in `${file.relativePath}` ${lineRangeLabel(caret.contextStartLine, caret.contextEndLine)}",
-                ),
-                language = fenceLang,
-            )
+        sb.append("- Caret: line ").append(caret.line).append(", column ").append(caret.column)
+            .append(" (offset ").append(caret.offset).append(")\n")
+
+        val selections = snapshot.selections
+        val symbol = snapshot.symbol
+        if (selections.isEmpty() && symbol != null) {
+            sb.append("- Symbol: ").append(symbol.label)
+                .append(" at ").append(lineRangeLabel(symbol.startLine, symbol.endLine))
+            if (!symbol.ownerQualifiedName.isNullOrBlank()) {
+                sb.append(" (`").append(symbol.ownerQualifiedName).append("`)")
+            }
+            sb.append("\n")
         }
 
-        // 4. IDE warnings
         val warnings = when (task) {
             AgentTask.FIX_WARNING -> snapshot.caretWarnings.ifEmpty { snapshot.scopeWarnings.take(3) }
             AgentTask.REVIEW -> snapshot.scopeWarnings.take(MAX_REVIEW_WARNINGS)
             else -> snapshot.caretWarnings.take(3)
         }
         if (warnings.isNotEmpty()) {
-            sb.append("\n### IDE warnings (").append(warnings.size).append(")\n")
+            sb.append("- IDE warnings (").append(warnings.size).append("):\n")
             for (w in warnings) {
-                sb.append("- [").append(w.severity).append("] `").append(inlineCode(w.description)).append("` at `")
+                sb.append("  - [").append(w.severity).append("] `").append(inlineCode(w.description)).append("` at `")
                     .append(file.displayName).append("` L").append(w.line).append(":C").append(w.column)
                 if (!w.toolId.isNullOrBlank()) {
                     sb.append(" (inspection `").append(w.toolId).append("`)")
                 }
                 sb.append("\n")
-                if (w.lineText.isNotBlank()) {
-                    sb.append("  Line: `").append(inlineCode(w.lineText.trim())).append("`\n")
-                }
             }
         }
 
-        // 5. Other open files (paths only)
         if (snapshot.otherOpenFiles.isNotEmpty()) {
-            sb.append("\n### Other open files (paths only)\n")
+            sb.append("- Other open files (paths only):\n")
             for (of in snapshot.otherOpenFiles) {
-                sb.append("- `").append(of.displayName).append("`: `").append(of.relativePath).append("` (")
+                sb.append("  - `").append(of.displayName).append("`: `").append(of.relativePath).append("` (")
                     .append(languageDisplay(of.language))
                 if (of.lineCount > 0) sb.append(", ").append(of.lineCount).append(" lines")
                 if (of.unsaved) sb.append(", unsaved")
                 sb.append(")\n")
+            }
+        }
+
+        // Without selections: include a limited snippet around the caret (not the whole class/file).
+        // With selections: include only the explicitly selected code.
+        if (selections.isEmpty()) {
+            if (snapshot.snippetText.isNotBlank()) {
+                sb.append("\n### Code around caret - `").append(file.displayName).append("` ")
+                    .append(lineRangeLabel(snapshot.snippetStartLine, snapshot.snippetEndLine)).append("\n")
+                appendCodeBlock(
+                    sb = sb,
+                    code = truncateCode(
+                        snapshot.snippetText,
+                        maxChars = MAX_SNIPPET_CHARS,
+                        maxLines = MAX_SNIPPET_LINES,
+                        note = "full file in `${file.relativePath}`",
+                    ),
+                    language = fenceLang,
+                )
+            }
+        } else {
+            for (sel in selections) {
+                sb.append("\n### Selection ").append(sel.number).append(" - `").append(file.displayName).append("` ")
+                sb.append(lineRangeLabel(sel.startLine, sel.endLine))
+                sb.append(" (offset ").append(sel.startOffset).append("-").append(sel.endOffset).append(")\n")
+                appendCodeBlock(
+                    sb = sb,
+                    code = truncateCode(
+                        sel.text,
+                        maxChars = MAX_SELECTION_CHARS,
+                        maxLines = MAX_SELECTION_LINES,
+                        note = "full selection in `${file.relativePath}` ${lineRangeLabel(sel.startLine, sel.endLine)}",
+                    ),
+                    language = fenceLang,
+                )
             }
         }
 
@@ -236,13 +196,7 @@ object AgentPromptBuilder {
 
     private const val MAX_SELECTION_CHARS = 6000
     private const val MAX_SELECTION_LINES = 200
-    private const val MAX_SYMBOL_CHARS = 8000
-    private const val MAX_SYMBOL_LINES = 250
-    private const val MAX_FILE_CHARS = 12000
-    private const val MAX_FILE_LINES = 120
-    private const val MAX_NEAR_CONTEXT_CHARS = 3000
-    private const val MAX_NEAR_CONTEXT_LINES = 20
-    private const val MAX_WIDE_CONTEXT_CHARS = 6000
-    private const val MAX_WIDE_CONTEXT_LINES = 90
+    private const val MAX_SNIPPET_CHARS = 2500
+    private const val MAX_SNIPPET_LINES = 28
     private const val MAX_REVIEW_WARNINGS = 20
 }
