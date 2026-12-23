@@ -60,7 +60,7 @@ data class AgentComposerSubmission(
 
 /**
  * 右侧栏的「交给智能体」上下文输入面板（放在 [AgentComposerDialog] 弹窗中）：
- * - 顶部：可横向滚动的上下文 chip（文件 / 符号 / 选区或光标附近片段 / 警告 / 其他打开文件），
+ * - 顶部：可横向滚动的上下文 chip（文件 / 符号 / 选区或光标位置 / 警告位置），
  *   点击 chip 跳转编辑器，× 移除；左上「+」可重新加入被移除的上下文；
  * - 中间：多行补充说明输入框（Enter 发送、Shift+Enter 换行、Esc 取消，支持中文输入法组合态保护）；
  * - 底部：常用任务快捷胶囊（解释 / 重构 / 审查）、更多任务「⋯」菜单与发送按钮。
@@ -204,6 +204,12 @@ class AgentComposerPanel(
 
     private fun submit() {
         val current = draft ?: return
+        if (current.task == AgentTask.REFERENCE && noteArea.text.isBlank() &&
+            visibleChips(current).none { it.key in current.includedKeys }
+        ) {
+            showAddMenu()
+            return
+        }
         val submission = AgentComposerSubmission(
             task = current.task,
             snapshot = current.snapshot,
@@ -257,6 +263,7 @@ class AgentComposerPanel(
         val current = draft ?: return
         if (!isTaskAvailable(task, current.snapshot) || current.task == task) return
         current.task = task
+        rebuildChips()
         rebuildPills()
     }
 
@@ -265,9 +272,13 @@ class AgentComposerPanel(
 
     // ------------------------------------------------------------------ chips / pills 刷新
 
+    private fun visibleChips(current: Draft) = AgentContextChips.build(current.snapshot).filter {
+        it.kind != AgentChipKind.WARNINGS || current.task == AgentTask.FIX_WARNING
+    }
+
     private fun rebuildChips() {
         val current = draft ?: return
-        val all = AgentContextChips.build(current.snapshot)
+        val all = visibleChips(current)
         val included = all.filter { it.key in current.includedKeys }
         chipsRow.removeAll()
         if (included.isEmpty()) {
@@ -363,7 +374,7 @@ class AgentComposerPanel(
 
     private fun showAddMenu() {
         val current = draft ?: return
-        val all = AgentContextChips.build(current.snapshot)
+        val all = visibleChips(current)
         val excluded = all.filter { it.key !in current.includedKeys }
         val entries = ArrayList<ComposerMenuEntry>()
         if (excluded.isEmpty()) {
@@ -983,7 +994,7 @@ class AgentComposerPanel(
         private const val CHIP_MAX_TEXT_WIDTH = 210
         private const val MENU_WIDTH_DP = 216
         private const val MAX_NOTE_ROWS = 4
-        private val PRIMARY_TASKS = listOf(AgentTask.EXPLAIN, AgentTask.REFACTOR, AgentTask.REVIEW)
+        private val PRIMARY_TASKS = listOf(AgentTask.REFERENCE, AgentTask.EXPLAIN, AgentTask.REVIEW, AgentTask.REFACTOR)
     }
 }
 
@@ -1226,7 +1237,6 @@ private fun iconForChip(chip: AgentContextChip): Icon = when (chip.icon) {
     AgentChipIcon.PARAMETER -> AllIcons.Nodes.Parameter
     AgentChipIcon.SELECTION -> AllIcons.FileTypes.Text
     AgentChipIcon.WARNING -> AllIcons.General.Warning
-    AgentChipIcon.FILES -> AllIcons.FileTypes.Any_type
 }
 
 private fun clipText(text: String, fm: java.awt.FontMetrics, maxWidth: Int): String {

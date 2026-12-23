@@ -537,7 +537,7 @@ class EmbeddedTerminalProjectService(private val project: Project) : Disposable 
         log.info(
             "EWT agent composer dialog opened: task=$task, file=${snapshot.currentFile.displayName}, " +
                 "selections=${snapshot.selections.size}, hasSymbol=${snapshot.symbol != null}, " +
-                "warnings=${snapshot.scopeWarnings.size}, otherFiles=${snapshot.otherOpenFiles.size}"
+                "warnings=${snapshot.scopeWarnings.size}"
         )
     }
 

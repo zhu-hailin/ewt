@@ -7,10 +7,8 @@ import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.editor.Document
 import com.intellij.openapi.editor.Editor
 import com.intellij.openapi.fileEditor.FileDocumentManager
-import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.guessProjectDir
-import com.intellij.openapi.util.TextRange
 import com.intellij.openapi.vfs.VfsUtilCore
 import com.intellij.openapi.vfs.VirtualFile
 import com.intellij.psi.PsiClass
@@ -25,14 +23,13 @@ import com.intellij.psi.PsiNamedElement
 import com.intellij.psi.PsiParameter
 import com.intellij.psi.PsiVariable
 import com.intellij.psi.util.PsiTreeUtil
-import dev.ewt.terminal.TerminalSessionVirtualFile
 
 /**
  * 从当前编辑器采集「交给智能体」的上下文快照：
- * 当前文件、选区（可多个）、光标位置、当前符号、IDE 警告、其他已打开文件。
+ * 当前文件、选区（可多个）、光标位置、当前符号、IDE 警告。
  *
  * 智能体可以自己读取项目文件，因此默认只采集元信息（路径/行列/符号名/警告）；
- * 只有用户显式选中的代码才内联文本片段。必须在读操作（ReadAction）内、EDT 上调用；
+ * 选区仅记录位置。必须在读操作（ReadAction）内、EDT 上调用；
  * 每一块独立 try/catch，任何一块失败都降级而不是整体失败。
  */
 object AgentContextCollector {
@@ -74,13 +71,6 @@ object AgentContextCollector {
         }
         val caretWarnings = warningsAtOffset(warnings, caret.offset).take(3)
         val scopeWarnings = warningsInScope(warnings, selections).take(20)
-        val otherOpenFiles = try {
-            collectOtherOpenFiles(project, virtualFile, baseDir)
-        } catch (t: Throwable) {
-            log.warn("EWT agent context: open files collection failed", t)
-            emptyList()
-        }
-
         return AgentContextSnapshot(
             currentFile = currentFile,
             caret = caret,
@@ -88,11 +78,10 @@ object AgentContextCollector {
             symbol = symbol,
             caretWarnings = caretWarnings,
             scopeWarnings = scopeWarnings,
-            otherOpenFiles = otherOpenFiles,
         )
     }
 
-    // ------------------------------------------------------------------ 选区（唯一会内联文本的上下文）
+    // ------------------------------------------------------------------ 选区（行列范围）
 
     private fun collectSelections(editor: Editor, document: Document): List<AgentSelection> {
         val len = document.textLength
@@ -125,7 +114,6 @@ object AgentContextCollector {
                 val endLineIdx = document.getLineNumber((end - 1).coerceAtLeast(start))
                 val startCol = start - document.getLineStartOffset(startLineIdx) + 1
                 val endCol = (end - 1).coerceAtLeast(start) - document.getLineStartOffset(endLineIdx) + 1
-                val text = document.getText(TextRange(start, end))
                 result.add(
                     AgentSelection(
                         number = result.size + 1,
@@ -135,7 +123,6 @@ object AgentContextCollector {
                         endLine = endLineIdx + 1,
                         startColumn = startCol,
                         endColumn = endCol,
-                        text = text,
                     ),
                 )
             } catch (t: Throwable) {
@@ -355,26 +342,6 @@ object AgentContextCollector {
 
     // ------------------------------------------------------------------ 文件引用
 
-    private fun collectOtherOpenFiles(project: Project, current: VirtualFile, baseDir: VirtualFile?): List<AgentFileRef> {
-        val open = try {
-            FileEditorManager.getInstance(project).openFiles.toList()
-        } catch (_: Throwable) {
-            emptyList()
-        }
-        val manager = FileDocumentManager.getInstance()
-        val refs = ArrayList<AgentFileRef>()
-        for (vf in open) {
-            try {
-                if (vf == current || !vf.isValid || vf.isDirectory) continue
-                if (vf is TerminalSessionVirtualFile) continue
-                val doc = manager.getDocument(vf) ?: continue
-                refs.add(makeFileRef(vf, baseDir, doc, null))
-            } catch (_: Throwable) {
-            }
-        }
-        return refs.distinctBy { it.absolutePath }.sortedBy { it.displayName.lowercase() }.take(MAX_OPEN_FILES)
-    }
-
     private fun makeFileRef(vf: VirtualFile, baseDir: VirtualFile?, document: Document?, psiFile: PsiFile?): AgentFileRef {
         val rel = try {
             baseDir?.let { VfsUtilCore.getRelativePath(vf, it, '/') }
@@ -442,5 +409,4 @@ object AgentContextCollector {
     }
 
     private const val MAX_SELECTIONS = 10
-    private const val MAX_OPEN_FILES = 12
 }

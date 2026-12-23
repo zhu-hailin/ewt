@@ -5,17 +5,16 @@ object AgentChipKeys {
     const val FILE = "file"
     const val SYMBOL = "symbol"
     const val WARNINGS = "warnings"
-    const val OTHER_FILES = "otherFiles"
 
     fun selection(number: Int): String = "selection:$number"
 }
 
-enum class AgentChipKind { FILE, SYMBOL, SELECTION, WARNINGS, OTHER_FILES, OTHER }
+enum class AgentChipKind { FILE, SYMBOL, SELECTION, WARNINGS, OTHER }
 
 enum class AgentChipIcon {
     JAVA, XML, JSON, YAML, PROPERTIES, FILE,
     CLASS, INTERFACE, ENUM, METHOD, FIELD, CONSTANT, VARIABLE, PARAMETER,
-    SELECTION, WARNING, FILES,
+    SELECTION, WARNING,
 }
 
 /**
@@ -72,7 +71,7 @@ object AgentContextChips {
                         if (!symbol.ownerQualifiedName.isNullOrBlank()) {
                             append("\n所属类型：").append(symbol.ownerQualifiedName)
                         }
-                        append("\n点击定位到符号开头，× 不把符号信息交给智能体")
+                        append("\n点击定位到符号开头，× 移除符号行范围")
                     },
                     navigateFile = file.absolutePath,
                     navigateOffset = symbol.startOffset,
@@ -88,8 +87,8 @@ object AgentContextChips {
                         key = AgentChipKeys.selection(sel.number),
                         kind = AgentChipKind.SELECTION,
                         label = "选区 ${sel.number} (${lineRangeLabel(sel.startLine, sel.endLine)})",
-                        tooltip = "已选中的代码：${lineRangeLabel(sel.startLine, sel.endLine)}" +
-                            "（${sel.endOffset - sel.startOffset} 字符）\n点击定位到选区开头，× 不把这段代码交给智能体",
+                        tooltip = "选区位置：${lineRangeLabel(sel.startLine, sel.endLine)}" +
+                            "（${sel.endOffset - sel.startOffset} 字符）\n点击定位到选区开头，× 移除此选区引用，不发送源码",
                         navigateFile = file.absolutePath,
                         navigateOffset = sel.startOffset,
                         icon = AgentChipIcon.SELECTION,
@@ -106,27 +105,10 @@ object AgentContextChips {
                     key = AgentChipKeys.WARNINGS,
                     kind = AgentChipKind.WARNINGS,
                     label = "警告 (${warnings.size})",
-                    tooltip = "IDE 警告 ${warnings.size} 条；点击定位到第一条\n首条：${first.severity} · ${first.description}\n× 不把警告交给智能体",
+                    tooltip = "IDE 警告 ${warnings.size} 条；点击定位到第一条\n首条：${first.severity} · ${first.description}\n仅发送警告位置，× 移除",
                     navigateFile = file.absolutePath,
                     navigateOffset = first.startOffset,
                     icon = AgentChipIcon.WARNING,
-                ),
-            )
-        }
-
-        if (snapshot.otherOpenFiles.isNotEmpty()) {
-            val first = snapshot.otherOpenFiles.first()
-            result.add(
-                AgentContextChip(
-                    key = AgentChipKeys.OTHER_FILES,
-                    kind = AgentChipKind.OTHER_FILES,
-                    label = "其他文件 (${snapshot.otherOpenFiles.size})",
-                    tooltip = snapshot.otherOpenFiles.joinToString("\n", prefix = "仅附带路径的其他打开文件：\n", limit = 8) {
-                        "${it.displayName}  (${it.relativePath})"
-                    } + "\n点击打开第一个文件，× 不附带这些路径",
-                    navigateFile = first.absolutePath,
-                    navigateOffset = 0,
-                    icon = AgentChipIcon.FILES,
                 ),
             )
         }
@@ -148,7 +130,6 @@ object AgentContextChips {
                 null
             },
             includeWarnings = AgentChipKeys.WARNINGS in includedKeys,
-            includeOtherFiles = AgentChipKeys.OTHER_FILES in includedKeys,
         )
     }
 

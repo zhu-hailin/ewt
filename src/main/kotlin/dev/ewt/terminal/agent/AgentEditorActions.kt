@@ -25,8 +25,8 @@ class AgentEditorPopupGroup : DefaultActionGroup("交给智能体", true), DumbA
         // 右键菜单项显示插件 Logo（与工具窗口图标一致）。
         templatePresentation.icon = TerminalIcons.embeddedTerminal
         for (task in AgentTask.entries) {
-            if (task == AgentTask.REFERENCE) addSeparator()
             add(AgentSendAction(task))
+            if (task == AgentTask.REFERENCE) addSeparator()
         }
     }
 
@@ -113,7 +113,7 @@ private class AgentSendAction(private val task: AgentTask) : DumbAwareAction(tas
         log.info(
             "EWT agent composer dialog requested: task=$task, file=${snapshot.currentFile.displayName}, " +
                 "selections=${snapshot.selections.size}, hasSymbol=${snapshot.symbol != null}, " +
-                "caretWarnings=${snapshot.caretWarnings.size}, openFiles=${snapshot.otherOpenFiles.size}"
+                "caretWarnings=${snapshot.caretWarnings.size}"
         )
     }
 }
