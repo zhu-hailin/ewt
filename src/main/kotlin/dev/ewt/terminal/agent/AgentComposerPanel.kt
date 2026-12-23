@@ -216,8 +216,7 @@ class AgentComposerPanel(
             includedKeys = current.includedKeys.toSet(),
             note = noteArea.text,
         )
-        dismissDraft()
-        onSubmit(submission)
+        onSubmit(submission) // 保存失败时保留草稿，成功后随弹窗销毁。
     }
 
     private fun cancel() {

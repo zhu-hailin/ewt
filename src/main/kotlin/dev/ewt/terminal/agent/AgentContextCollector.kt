@@ -110,21 +110,7 @@ object AgentContextCollector {
         val result = ArrayList<AgentSelection>(unique.size)
         for ((start, end) in unique) {
             try {
-                val startLineIdx = document.getLineNumber(start)
-                val endLineIdx = document.getLineNumber((end - 1).coerceAtLeast(start))
-                val startCol = start - document.getLineStartOffset(startLineIdx) + 1
-                val endCol = (end - 1).coerceAtLeast(start) - document.getLineStartOffset(endLineIdx) + 1
-                result.add(
-                    AgentSelection(
-                        number = result.size + 1,
-                        startOffset = start,
-                        endOffset = end,
-                        startLine = startLineIdx + 1,
-                        endLine = endLineIdx + 1,
-                        startColumn = startCol,
-                        endColumn = endCol,
-                    ),
-                )
+                result.add(selectionAt(document, result.size + 1, start, end))
             } catch (t: Throwable) {
                 log.warn("EWT agent context: cannot snapshot selection $start..$end", t)
             }

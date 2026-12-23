@@ -10,6 +10,7 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.editor.Document
 import com.intellij.openapi.fileEditor.FileEditorManager
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
@@ -50,6 +51,7 @@ class ToolWindowController(
 ) : Disposable, TerminalCanvas.Listener {
     private val log = logger<ToolWindowController>()
     private val workspace = TerminalWorkspacePanel(this)
+    private val fileSync = TerminalFileSync(project, this)
 
     private data class SessionInfo(val kind: SessionKind, val title: String)
 
@@ -136,6 +138,7 @@ class ToolWindowController(
     fun openNewSession(kind: SessionKind) {
         if (disposed) return
         val session = TerminalSession(kind, resolveWorkingDirectory(), ::showError)
+        session.fileSync = fileSync
         // 会话标签只显示智能体/终端名称，不追加序号。
         val title = kind.displayName
         sessionInfo[session] = SessionInfo(kind, title)
@@ -465,6 +468,7 @@ class ToolWindowController(
     override fun dispose() {
         if (disposed) return
         disposed = true
+        fileSync.dispose()
 
         val editorSnapshot = editorFiles.values.toList()
         editorFiles.clear()
@@ -521,7 +525,7 @@ class EmbeddedTerminalProjectService(private val project: Project) : Disposable 
      * 从编辑器右键菜单弹出「交给智能体」窗口（非模态，可点击 chip 跳转代码后继续编辑补充说明）。
      * 同一项目只保留一个输入弹窗：再次点击菜单会先关闭旧弹窗再打开新草稿。
      */
-    fun openAgentComposer(task: AgentTask, snapshot: AgentContextSnapshot) {
+    fun openAgentComposer(task: AgentTask, snapshot: AgentContextSnapshot, document: Document) {
         val previous = activeComposer
         if (previous != null && previous.isShowing) {
             try {
@@ -529,7 +533,7 @@ class EmbeddedTerminalProjectService(private val project: Project) : Disposable 
             } catch (_: Throwable) {
             }
         }
-        val dialog = AgentComposerDialog(project, task, snapshot) { closed ->
+        val dialog = AgentComposerDialog(project, task, snapshot, document) { closed ->
             if (activeComposer === closed) activeComposer = null
         }
         activeComposer = dialog

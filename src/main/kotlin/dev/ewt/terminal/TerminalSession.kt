@@ -61,6 +61,7 @@ class TerminalSession(
     private val onError: (String) -> Unit,
 ) : Disposable {
     private val log = logger<TerminalSession>()
+    internal var fileSync: TerminalFileSync? = null
     private val executorThread = AtomicReference<Thread?>(null)
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "EWT-${kind.name.lowercase()}-${id.take(8)}").apply {
@@ -285,6 +286,7 @@ class TerminalSession(
     // IDEA 编辑器是轻量级组件，原生键盘目标是所属 AWT 顶层窗口。
     internal fun onIdeaPress(root: Long, ownsFocus: Boolean) {
         if (closed || Win32.rootAncestor(hostHwnd) != root) return
+        fileSync?.leave(this)
         val version = focusVersion.incrementAndGet()
         if (!ownsFocus) return
         val wt = windowHwnd
@@ -570,8 +572,9 @@ class TerminalSession(
             bridge = pair
             log.info("EWT TSF bridge attached: $pair")
         }
-        if (Win32.foregroundFocus() == site) return true
-        return valid() && Win32.focusOnQueue(pair.idea, site, ::valid)
+        val focused = Win32.foregroundFocus() == site || (valid() && Win32.focusOnQueue(pair.idea, site, ::valid))
+        if (focused) fileSync?.enter(this)
+        return focused
     }
 
     internal fun hasInputFocus(): Boolean {
@@ -680,6 +683,7 @@ class TerminalSession(
         if (closed) return
         focusVersion.incrementAndGet()
         closed = true
+        fileSync?.leave(this)
         TerminalCursorGuard.unregister(this)
         val wt = windowHwnd
         if (wt != 0L) TerminalFocusWatcher.unregister(wt)

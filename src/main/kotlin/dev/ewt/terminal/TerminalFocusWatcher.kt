@@ -149,7 +149,9 @@ object TerminalFocusWatcher {
         }?.value
         if (target == null && sessions.keys.any { Win32.isDescendantOf(current, it) }) return
         if (activeSession === target) return
+        val previous = activeSession
         activeSession = target
+        if (current != 0L && previous?.fileSync !== target?.fileSync) previous?.fileSync?.leave(previous)
         target?.requestFocusRepair()
     }
 

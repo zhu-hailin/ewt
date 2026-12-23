@@ -1,6 +1,10 @@
 package dev.ewt.terminal.agent
 
 import com.intellij.openapi.diagnostic.logger
+import com.intellij.openapi.editor.Document
+import com.intellij.openapi.fileEditor.FileDocumentManager
+import com.intellij.notification.NotificationType
+import dev.ewt.terminal.TerminalFileSync
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.ui.DialogWrapper
@@ -27,11 +31,13 @@ class AgentComposerDialog(
     private val project: Project,
     task: AgentTask,
     snapshot: AgentContextSnapshot,
+    private val document: Document,
     private val onDisposed: (AgentComposerDialog) -> Unit = {},
 ) : DialogWrapper(project, true) {
 
     private val log = logger<AgentComposerDialog>()
 
+    private val locations = DraftLocations(document, snapshot)
     private val composer = AgentComposerPanel(
         onSubmit = { submission -> submit(submission) },
         onCancel = { close(CANCEL_EXIT_CODE) },
@@ -85,6 +91,7 @@ class AgentComposerDialog(
 
     override fun dispose() {
         try {
+            locations.dispose()
             composer.disposeUi()
             super.dispose()
         } finally {
@@ -93,8 +100,25 @@ class AgentComposerDialog(
     }
 
     private fun submit(submission: AgentComposerSubmission) {
+        if (project.isDisposed) return
+        val snapshot = submission.snapshot
+        val refreshed = if (submission.includedKeys.isEmpty()) snapshot else {
+            val file = FileDocumentManager.getInstance().getFile(document)
+            if (file == null || !file.isValid || file.path != snapshot.currentFile.absolutePath) {
+                return staleReference()
+            }
+            if (!TerminalFileSync.save(project, document)) return
+            locations.updated(submission.includedKeys) ?: return staleReference()
+        }
         close(OK_EXIT_CODE)
-        EmbeddedTerminalProjectService.getInstance(project).submitAgentDraft(submission)
+        EmbeddedTerminalProjectService.getInstance(project).submitAgentDraft(submission.copy(snapshot = refreshed))
+    }
+
+    private fun staleReference() {
+        AgentPromptDispatcher.notifyUser(
+            project, "引用位置已失效", "文件已移动或原选区已删除。请重新选择引用位置。",
+            NotificationType.WARNING,
+        )
     }
 
     private fun navigateToContext(chip: AgentContextChip) {
