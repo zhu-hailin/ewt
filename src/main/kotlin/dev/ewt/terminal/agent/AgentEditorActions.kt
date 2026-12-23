@@ -108,10 +108,10 @@ private class AgentSendAction(private val task: AgentTask) : DumbAwareAction(tas
             return
         }
 
-        // 不再弹模态输入框：把上下文与任务放进右侧栏的上下文输入区，用户可增删 chip、补充说明后再发送。
+        // 不再弹简单的单行输入框：把任务、上下文 chip 与补充说明放进独立弹窗，用户可增删 chip、补充说明后再发送。
         EmbeddedTerminalProjectService.getInstance(project).openAgentComposer(task, snapshot)
         log.info(
-            "EWT agent composer requested: task=$task, file=${snapshot.currentFile.displayName}, " +
+            "EWT agent composer dialog requested: task=$task, file=${snapshot.currentFile.displayName}, " +
                 "selections=${snapshot.selections.size}, hasSymbol=${snapshot.symbol != null}, " +
                 "caretWarnings=${snapshot.caretWarnings.size}, openFiles=${snapshot.otherOpenFiles.size}"
         )

@@ -2,9 +2,6 @@ package dev.ewt.terminal
 
 import com.intellij.ui.JBColor
 import com.intellij.util.ui.JBUI
-import dev.ewt.terminal.agent.AgentComposerPanel
-import dev.ewt.terminal.agent.AgentContextSnapshot
-import dev.ewt.terminal.agent.AgentTask
 import dev.ewt.terminal.win32.Win32
 import java.awt.BorderLayout
 import java.awt.CardLayout
@@ -18,7 +15,7 @@ import javax.swing.SwingConstants
 
 /**
  * 工具窗口唯一 Content 的根面板：
- * - NORTH：自绘会话标签栏 + 「交给智能体」上下文输入区（仅在有草稿时显示）；
+ * - NORTH：自绘会话标签栏（替换原 +PowerShell / +OpenCode / 关闭 按钮行）；
  * - CENTER：CardLayout 只在“空状态”和“唯一共享 Canvas 宿主”之间切换。
  *
  * 宿主 Canvas 始终是同一个 AWT 重量级组件，会话的新建/关闭只增删它与 Windows Terminal 子窗口的关联，
@@ -32,11 +29,6 @@ class TerminalWorkspacePanel(private val controller: ToolWindowController) : JPa
         onOpenInEditor = { session -> controller.openSessionInEditor(session) },
         onPopup = { session, component, x, y -> controller.showSessionTabPopup(session, component, x, y) },
     )
-    private val composer = AgentComposerPanel(
-        onSubmit = { submission -> controller.submitAgentDraft(submission) },
-        onCancel = { controller.onAgentDraftCancelled() },
-        onNavigate = { chip -> controller.navigateToAgentContext(chip) },
-    )
     // 外层面板保持透明，让工具窗口背景在终端卡片四周形成统一留白（边距由 hostPanel 统一设置）。
     private val hostPanel = JPanel(BorderLayout()).apply {
         isOpaque = false
@@ -47,12 +39,7 @@ class TerminalWorkspacePanel(private val controller: ToolWindowController) : JPa
 
     init {
         isOpaque = false
-        val top = JPanel(BorderLayout()).apply {
-            isOpaque = false
-            add(tabStrip, BorderLayout.NORTH)
-            add(composer, BorderLayout.SOUTH)
-        }
-        add(top, BorderLayout.NORTH)
+        add(tabStrip, BorderLayout.NORTH)
 
         cards.isOpaque = false
         cards.add(emptyState, EMPTY_CARD)
@@ -66,18 +53,6 @@ class TerminalWorkspacePanel(private val controller: ToolWindowController) : JPa
             }
         })
         setActiveSession(null)
-    }
-
-    fun showAgentDraft(task: AgentTask, snapshot: AgentContextSnapshot) {
-        composer.showDraft(task, snapshot)
-        revalidate()
-        repaint()
-    }
-
-    fun dismissAgentDraft() {
-        composer.dismissDraftUi()
-        revalidate()
-        repaint()
     }
 
     private fun createEmptyState(): JPanel {
@@ -112,7 +87,6 @@ class TerminalWorkspacePanel(private val controller: ToolWindowController) : JPa
     }
 
     fun disposeUi() {
-        composer.disposeUi()
         tabStrip.removeAll()
     }
 

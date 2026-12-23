@@ -32,7 +32,6 @@ import java.awt.event.MouseWheelEvent
 import java.awt.event.MouseWheelListener
 import java.awt.geom.RoundRectangle2D
 import javax.swing.AbstractAction
-import javax.swing.BorderFactory
 import javax.swing.Box
 import javax.swing.BoxLayout
 import javax.swing.Icon
@@ -60,7 +59,7 @@ data class AgentComposerSubmission(
 )
 
 /**
- * 右侧栏的「交给智能体」上下文输入区（参考现代聊天输入框，但贴合本插件的终端工具窗口）：
+ * 右侧栏的「交给智能体」上下文输入面板（放在 [AgentComposerDialog] 弹窗中）：
  * - 顶部：可横向滚动的上下文 chip（文件 / 符号 / 选区或光标附近片段 / 警告 / 其他打开文件），
  *   点击 chip 跳转编辑器，× 移除；左上「+」可重新加入被移除的上下文；
  * - 中间：多行补充说明输入框（Enter 发送、Shift+Enter 换行、Esc 取消，支持中文输入法组合态保护）；
@@ -83,6 +82,13 @@ class AgentComposerPanel(
     private var draft: Draft? = null
     private var composerPopup: JPopupMenu? = null
 
+    /** 输入框因换行增高时通知宿主窗口（弹窗可据此重新 pack 自适应高度）。 */
+    var onPreferredHeightChanged: (() -> Unit)? = null
+
+    /** 弹窗显示时优先聚焦的组件。 */
+    val preferredFocusComponent: JComponent
+        get() = noteArea
+
     private val chipsRow = ScrollableRow()
     private val chipsScroll = HorizontalScroll(chipsRow, CHIP_HEIGHT)
     private val noteArea = NoteTextArea()
@@ -96,10 +102,7 @@ class AgentComposerPanel(
 
     init {
         isOpaque = false
-        border = BorderFactory.createCompoundBorder(
-            BorderFactory.createMatteBorder(0, 0, 1, 0, JBColor.border()),
-            JBUI.Borders.empty(6, 8, 8, 8),
-        )
+        border = JBUI.Borders.empty(6, 10, 10, 10)
 
         val content = JPanel(BorderLayout()).apply {
             isOpaque = false
@@ -134,7 +137,10 @@ class AgentComposerPanel(
         add(content, BorderLayout.CENTER)
 
         noteArea.bindSubmit { submit() }
-        noteArea.onHeightChanged = { revalidateComposer() }
+        noteArea.onHeightChanged = {
+            revalidateComposer()
+            onPreferredHeightChanged?.invoke()
+        }
 
         getInputMap(WHEN_ANCESTOR_OF_FOCUSED_COMPONENT)
             .put(KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0), "ewt-composer-cancel")
