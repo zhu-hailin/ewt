@@ -11,14 +11,24 @@ import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.fileEditor.FileEditorManager
+import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.DumbAwareAction
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.project.guessProjectDir
 import com.intellij.openapi.ui.JBPopupMenu
 import com.intellij.openapi.ui.Messages
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.wm.ToolWindow
+import com.intellij.openapi.wm.ToolWindowManager
 import com.intellij.ui.awt.RelativePoint
 import com.intellij.ui.content.ContentFactory
+import dev.ewt.terminal.agent.AgentComposerSubmission
+import dev.ewt.terminal.agent.AgentContextChip
+import dev.ewt.terminal.agent.AgentContextChips
+import dev.ewt.terminal.agent.AgentContextSnapshot
+import dev.ewt.terminal.agent.AgentPromptBuilder
+import dev.ewt.terminal.agent.AgentPromptDispatcher
+import dev.ewt.terminal.agent.AgentTask
 import dev.ewt.terminal.win32.Win32
 import java.awt.Component
 import java.awt.Point
@@ -193,6 +203,68 @@ class ToolWindowController(
     }
 
     fun containsSession(session: TerminalSession): Boolean = !disposed && sessionInfo.containsKey(session)
+
+    /** 由编辑器右键「交给智能体」调用：在工具窗口顶部展示上下文输入区，等待用户补充说明后发送。 */
+    fun showAgentComposer(task: AgentTask, snapshot: AgentContextSnapshot) {
+        if (disposed) return
+        try {
+            if (!toolWindow.isVisible) toolWindow.show()
+        } catch (_: Throwable) {
+        }
+        workspace.showAgentDraft(task, snapshot)
+        log.info(
+            "EWT agent composer opened: task=$task, file=${snapshot.currentFile.displayName}, " +
+                "selections=${snapshot.selections.size}, hasSymbol=${snapshot.symbol != null}, " +
+                "warnings=${snapshot.scopeWarnings.size}, otherFiles=${snapshot.otherOpenFiles.size}"
+        )
+    }
+
+    fun onAgentDraftCancelled() {
+        if (disposed) return
+        log.info("EWT agent composer cancelled")
+    }
+
+    /** 输入区点击发送：按 chip 保留情况装配提示词，投递到最近的智能体会话（只填入不自动回车）。 */
+    fun submitAgentDraft(submission: AgentComposerSubmission) {
+        if (disposed || project.isDisposed) return
+        val snapshot = submission.snapshot
+        val mask = AgentContextChips.maskFor(snapshot, submission.includedKeys)
+        val prompt = AgentPromptBuilder.build(submission.task, snapshot, submission.note, mask)
+        val target = resolveAgentTarget()
+        if (target == null) {
+            AgentPromptDispatcher.submitCopyFallback(
+                project,
+                prompt,
+                "当前项目没有已打开的 Codex / Claude / OpenCode 智能体会话",
+            )
+            log.info(
+                "EWT agent prompt fallback (no session): task=${submission.task}, " +
+                    "file=${snapshot.currentFile.displayName}, selections=${snapshot.selections.size}, " +
+                    "chips=${submission.includedKeys.size}, noteChars=${submission.note.length}, chars=${prompt.length}"
+            )
+            return
+        }
+        val revealed = revealSession(target)
+        AgentPromptDispatcher.submit(project, target, prompt, submission.task, revealed)
+        log.info(
+            "EWT agent prompt queued: task=${submission.task}, target=${target.kind}, revealed=$revealed, " +
+                "file=${snapshot.currentFile.displayName}, selections=${snapshot.selections.size}, " +
+                "chips=${submission.includedKeys.size}, noteChars=${submission.note.length}, chars=${prompt.length}"
+        )
+    }
+
+    /** 点击上下文 chip：在编辑器中打开对应文件并定位（选区/光标/符号/警告）。 */
+    fun navigateToAgentContext(chip: AgentContextChip) {
+        if (disposed || project.isDisposed) return
+        val path = chip.navigateFile ?: return
+        try {
+            val file = LocalFileSystem.getInstance().findFileByPath(path) ?: return
+            if (!file.isValid || file.isDirectory) return
+            OpenFileDescriptor(project, file, chip.navigateOffset.coerceAtLeast(0)).navigate(true)
+        } catch (t: Throwable) {
+            log.warn("EWT agent context navigation failed: kind=${chip.kind}, file=$path", t)
+        }
+    }
 
     /**
      * 发送前把目标会话带到前台可输入状态（EDT）：工具窗口标签则切到该标签，编辑器标签页则选中该标签页。
@@ -467,11 +539,38 @@ class EmbeddedTerminalProjectService(private val project: Project) : Disposable 
     private val log = logger<EmbeddedTerminalProjectService>()
     private val controllers = HashMap<ToolWindow, ToolWindowController>()
 
+    private data class PendingDraft(val task: AgentTask, val snapshot: AgentContextSnapshot)
+
+    private var pendingDraft: PendingDraft? = null
+
     fun attachToolWindow(toolWindow: ToolWindow) {
         if (controllers.containsKey(toolWindow)) return
         val controller = ToolWindowController(project, toolWindow)
         controllers[toolWindow] = controller
         controller.attach()
+        val pending = pendingDraft
+        pendingDraft = null
+        if (pending != null) {
+            controller.showAgentComposer(pending.task, pending.snapshot)
+        }
+    }
+
+    /**
+     * 从编辑器右键菜单打开侧栏上下文输入区。
+     * 工具窗口尚未创建时先记下草稿并请求显示工具窗口，等工厂创建内容后自动补显示。
+     */
+    fun openAgentComposer(task: AgentTask, snapshot: AgentContextSnapshot) {
+        val controller = controllers.values.firstOrNull()
+        if (controller != null) {
+            controller.showAgentComposer(task, snapshot)
+            return
+        }
+        pendingDraft = PendingDraft(task, snapshot)
+        try {
+            ToolWindowManager.getInstance(project).getToolWindow(TOOL_WINDOW_ID)?.show()
+        } catch (t: Throwable) {
+            log.warn("EWT failed to show tool window for agent composer", t)
+        }
     }
 
     /** 项目内当前可用的智能体会话（最近激活优先）；没有时返回 null。 */
@@ -483,6 +582,7 @@ class EmbeddedTerminalProjectService(private val project: Project) : Disposable 
         controllers.values.firstOrNull { it.containsSession(session) }?.revealSession(session) ?: false
 
     override fun dispose() {
+        pendingDraft = null
         val snapshot = controllers.values.toList()
         controllers.clear()
         log.info("EWT project closing: releasing ${snapshot.size} tool window controller(s)")
@@ -490,6 +590,8 @@ class EmbeddedTerminalProjectService(private val project: Project) : Disposable 
     }
 
     companion object {
+        private const val TOOL_WINDOW_ID = "Embedded Windows Terminal"
+
         fun getInstance(project: Project): EmbeddedTerminalProjectService = project.service()
     }
 }

@@ -283,6 +283,8 @@ object AgentContextCollector {
             ownerQualifiedName = ownerQualified,
             startLine = startLineIdx + 1,
             endLine = endLineIdx + 1,
+            kind = kind,
+            startOffset = start,
         )
     }
 

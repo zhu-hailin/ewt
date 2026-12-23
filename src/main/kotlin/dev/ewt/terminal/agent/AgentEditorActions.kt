@@ -9,7 +9,6 @@ import com.intellij.openapi.application.ApplicationManager
 import com.intellij.openapi.diagnostic.logger
 import com.intellij.openapi.project.DumbAware
 import com.intellij.openapi.project.DumbAwareAction
-import com.intellij.openapi.ui.Messages
 import com.intellij.psi.PsiDocumentManager
 import dev.ewt.terminal.EmbeddedTerminalProjectService
 import dev.ewt.terminal.TerminalIcons
@@ -109,43 +108,12 @@ private class AgentSendAction(private val task: AgentTask) : DumbAwareAction(tas
             return
         }
 
-        // 允许用户在发送前补一句自己的说明（可留空直接确定；取消则不发送）。
-        val taskLabel = if (snapshot.selections.isNotEmpty() && task.selectedMenuTitle != null) {
-            task.selectedMenuTitle
-        } else {
-            task.menuTitle
-        }
-        val userNote = Messages.showInputDialog(
-            project,
-            "可选：补充给智能体的说明（留空则只发送任务与上下文）：",
-            "交给智能体 - $taskLabel",
-            Messages.getQuestionIcon(),
-        ) ?: return
-
-        val service = EmbeddedTerminalProjectService.getInstance(project)
-        val target = service.resolveAgentTarget()
-        if (target == null) {
-            val prompt = AgentPromptBuilder.build(task, snapshot, userNote)
-            AgentPromptDispatcher.submitCopyFallback(
-                project,
-                prompt,
-                "当前项目没有已打开的 Codex / Claude / OpenCode 智能体会话",
-            )
-            log.info(
-                "EWT agent prompt fallback (no session): task=$task, file=${snapshot.currentFile.displayName}, " +
-                    "selections=${snapshot.selections.size}, noteChars=${userNote.length}, chars=${prompt.length}"
-            )
-            return
-        }
-
-        val prompt = AgentPromptBuilder.build(task, snapshot, userNote)
-        val revealed = service.revealAgentSession(target)
-        AgentPromptDispatcher.submit(project, target, prompt, task, revealed)
+        // 不再弹模态输入框：把上下文与任务放进右侧栏的上下文输入区，用户可增删 chip、补充说明后再发送。
+        EmbeddedTerminalProjectService.getInstance(project).openAgentComposer(task, snapshot)
         log.info(
-            "EWT agent prompt queued: task=$task, target=${target.kind}, revealed=$revealed, " +
-                "file=${snapshot.currentFile.displayName}, selections=${snapshot.selections.size}, " +
-                "hasSymbol=${snapshot.symbol != null}, caretWarnings=${snapshot.caretWarnings.size}, " +
-                "noteChars=${userNote.length}, chars=${prompt.length}"
+            "EWT agent composer requested: task=$task, file=${snapshot.currentFile.displayName}, " +
+                "selections=${snapshot.selections.size}, hasSymbol=${snapshot.symbol != null}, " +
+                "caretWarnings=${snapshot.caretWarnings.size}, openFiles=${snapshot.otherOpenFiles.size}"
         )
     }
 }

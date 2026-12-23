@@ -10,7 +10,7 @@
 - **多会话标签**：新建 / 切换 / 关闭会话，支持 PowerShell、Codex、Claude、OpenCode（终端版 CLI）
 - **新建会话分段按钮**：标题栏「新建会话」下拉菜单显示官方智能体图标，并跨重启记住上次选择
 - **编辑器标签页**：双击会话标签或右键在编辑器标签页中打开，支持 IDEA 原生拆分 / 关闭；右键菜单「拆分到右侧栏（嵌入终端）」可停靠回右侧栏
-- **交给智能体**：编辑器右键菜单把当前文件、选区（支持多选区）、光标位置、当前符号（类/方法/字段/常量/变量）、IDE 警告与其他打开文件装配成结构化上下文，填入 Codex / Claude / OpenCode 输入框；提供解释、审查、重构、生成测试、补全/实现、修复警告、仅引用 7 个任务。只填入不自动回车，没有可用智能体会话时复制到剪贴板提示手动粘贴
+- **交给智能体**：编辑器右键菜单把当前文件、选区（支持多选区）、光标位置、当前符号（类/方法/字段/常量/变量）、IDE 警告与其他打开文件装配成结构化上下文。点击任意任务后在右侧栏出现上下文输入区：可增删/跳转上下文 chip、切换任务、输入补充说明后发送（不再弹模态输入框）；提供解释、审查、重构、生成测试、补全/实现、修复警告、仅引用 7 个任务。只填入不自动回车，没有可用智能体会话时复制到剪贴板提示手动粘贴
 - **中文输入法**：通过 `AttachThreadInput` + 聚焦 Windows Terminal InputSite 支持微软拼音等 TSF 输入法
 - **外观**：四周等宽留白、四角圆角的终端卡片，隐藏 WT 自带的滚动条，新建/关闭会话不会导致整个 IDE 闪烁
 
@@ -27,7 +27,7 @@ $env:JAVA_HOME = 'C:\Program Files\JetBrains\IntelliJ IDEA Community Edition 202
 .\gradlew.bat buildPlugin
 ```
 
-产物：`build\distributions\embedded-windows-terminal-0.2.6.zip`（文件名随 `version` 变化）
+产物：`build\distributions\embedded-windows-terminal-0.2.7.zip`（文件名随 `version` 变化）
 
 `build.gradle.kts` 默认使用本机已安装的 IDEA 目录，可通过 `-PideaLocalPath="<IDEA 安装目录>"` 指定其他路径。
 

@@ -9,7 +9,12 @@ package dev.ewt.terminal.agent
  */
 object AgentPromptBuilder {
 
-    fun build(task: AgentTask, snapshot: AgentContextSnapshot, userNote: String? = null): String {
+    fun build(
+        task: AgentTask,
+        snapshot: AgentContextSnapshot,
+        userNote: String? = null,
+        mask: AgentContextMask = AgentContextMask(),
+    ): String {
         val sb = StringBuilder()
         val file = snapshot.currentFile
         val fenceLang = file.language.orEmpty()
@@ -23,61 +28,73 @@ object AgentPromptBuilder {
             sb.append(note).append("\n\n")
         }
 
-        sb.append("## Context\n")
-        sb.append("- File: `").append(file.relativePath).append("` (")
-            .append(languageDisplay(file.language))
-        if (file.lineCount > 0) sb.append(", ").append(file.lineCount).append(" lines")
-        if (file.unsaved) sb.append(", unsaved editor content") else sb.append(", editor content")
-        if (!file.inProject) sb.append(", outside project")
-        sb.append(")\n")
+        val context = StringBuilder()
 
-        val caret = snapshot.caret
-        sb.append("- Caret: line ").append(caret.line).append(", column ").append(caret.column)
-            .append(" (offset ").append(caret.offset).append(")\n")
+        if (mask.includeFile) {
+            context.append("- File: `").append(file.relativePath).append("` (")
+                .append(languageDisplay(file.language))
+            if (file.lineCount > 0) context.append(", ").append(file.lineCount).append(" lines")
+            if (file.unsaved) context.append(", unsaved editor content") else context.append(", editor content")
+            if (!file.inProject) context.append(", outside project")
+            context.append(")\n")
+
+            val caret = snapshot.caret
+            context.append("- Caret: line ").append(caret.line).append(", column ").append(caret.column)
+                .append(" (offset ").append(caret.offset).append(")\n")
+        }
 
         val selections = snapshot.selections
         val symbol = snapshot.symbol
-        if (selections.isEmpty() && symbol != null) {
-            sb.append("- Symbol: ").append(symbol.label)
+        if (mask.includeSymbol && selections.isEmpty() && symbol != null) {
+            context.append("- Symbol: ").append(symbol.label)
                 .append(" at ").append(lineRangeLabel(symbol.startLine, symbol.endLine))
             if (!symbol.ownerQualifiedName.isNullOrBlank()) {
-                sb.append(" (`").append(symbol.ownerQualifiedName).append("`)")
+                context.append(" (`").append(symbol.ownerQualifiedName).append("`)")
             }
-            sb.append("\n")
+            context.append("\n")
         }
 
-        val warnings = when (task) {
-            AgentTask.FIX_WARNING -> snapshot.caretWarnings.ifEmpty { snapshot.scopeWarnings.take(3) }
-            AgentTask.REVIEW -> snapshot.scopeWarnings.take(MAX_REVIEW_WARNINGS)
-            else -> snapshot.caretWarnings.take(3)
+        val warnings = if (mask.includeWarnings) {
+            when (task) {
+                AgentTask.FIX_WARNING -> snapshot.caretWarnings.ifEmpty { snapshot.scopeWarnings.take(3) }
+                AgentTask.REVIEW -> snapshot.scopeWarnings.take(MAX_REVIEW_WARNINGS)
+                else -> snapshot.caretWarnings.take(3)
+            }
+        } else {
+            emptyList()
         }
         if (warnings.isNotEmpty()) {
-            sb.append("- IDE warnings (").append(warnings.size).append("):\n")
+            context.append("- IDE warnings (").append(warnings.size).append("):\n")
             for (w in warnings) {
-                sb.append("  - [").append(w.severity).append("] `").append(inlineCode(w.description)).append("` at `")
+                context.append("  - [").append(w.severity).append("] `").append(inlineCode(w.description)).append("` at `")
                     .append(file.displayName).append("` L").append(w.line).append(":C").append(w.column)
                 if (!w.toolId.isNullOrBlank()) {
-                    sb.append(" (inspection `").append(w.toolId).append("`)")
+                    context.append(" (inspection `").append(w.toolId).append("`)")
                 }
-                sb.append("\n")
+                context.append("\n")
             }
         }
 
-        if (snapshot.otherOpenFiles.isNotEmpty()) {
-            sb.append("- Other open files (paths only):\n")
+        if (mask.includeOtherFiles && snapshot.otherOpenFiles.isNotEmpty()) {
+            context.append("- Other open files (paths only):\n")
             for (of in snapshot.otherOpenFiles) {
-                sb.append("  - `").append(of.displayName).append("`: `").append(of.relativePath).append("` (")
+                context.append("  - `").append(of.displayName).append("`: `").append(of.relativePath).append("` (")
                     .append(languageDisplay(of.language))
-                if (of.lineCount > 0) sb.append(", ").append(of.lineCount).append(" lines")
-                if (of.unsaved) sb.append(", unsaved")
-                sb.append(")\n")
+                if (of.lineCount > 0) context.append(", ").append(of.lineCount).append(" lines")
+                if (of.unsaved) context.append(", unsaved")
+                context.append(")\n")
             }
+        }
+
+        if (context.isNotEmpty()) {
+            sb.append("## Context\n")
+            sb.append(context)
         }
 
         // Without selections: include a limited snippet around the caret (not the whole class/file).
         // With selections: include only the explicitly selected code.
         if (selections.isEmpty()) {
-            if (snapshot.snippetText.isNotBlank()) {
+            if (mask.includeCaretSnippet && snapshot.snippetText.isNotBlank()) {
                 sb.append("\n### Code around caret - `").append(file.displayName).append("` ")
                     .append(lineRangeLabel(snapshot.snippetStartLine, snapshot.snippetEndLine)).append("\n")
                 appendCodeBlock(
@@ -92,7 +109,10 @@ object AgentPromptBuilder {
                 )
             }
         } else {
-            for (sel in selections) {
+            val activeSelections = selections.filter {
+                mask.includedSelections == null || it.number in mask.includedSelections
+            }
+            for (sel in activeSelections) {
                 sb.append("\n### Selection ").append(sel.number).append(" - `").append(file.displayName).append("` ")
                 sb.append(lineRangeLabel(sel.startLine, sel.endLine))
                 sb.append(" (offset ").append(sel.startOffset).append("-").append(sel.endOffset).append(")\n")

@@ -90,6 +90,19 @@ data class AgentSymbol(
     val ownerQualifiedName: String?,
     val startLine: Int,
     val endLine: Int,
+    val kind: SymbolKind = SymbolKind.OTHER,
+    val startOffset: Int = 0,
+)
+
+/** 侧栏上下文 chip 条移除/重新加入某个片段时，控制提示词里保留哪些上下文。 */
+data class AgentContextMask(
+    val includeFile: Boolean = true,
+    val includeSymbol: Boolean = true,
+    val includeCaretSnippet: Boolean = true,
+    /** 有选区时仅内联这些编号的选区；null 表示全部选区。 */
+    val includedSelections: Set<Int>? = null,
+    val includeWarnings: Boolean = true,
+    val includeOtherFiles: Boolean = true,
 )
 
 /** 光标只保留位置元信息，不内联周边代码。 */
