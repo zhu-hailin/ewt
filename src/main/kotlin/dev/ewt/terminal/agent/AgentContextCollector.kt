@@ -231,7 +231,7 @@ object AgentContextCollector {
         val name = named.name?.takeIf { it.isNotBlank() } ?: return null
 
         var kind = SymbolKind.OTHER
-        var label = "符号 $name"
+        var label = "symbol $name"
         var ownerSimple: String? = null
         var ownerQualified: String? = null
         when (named) {
@@ -242,9 +242,9 @@ object AgentContextCollector {
                     else -> SymbolKind.CLASS
                 }
                 val prefix = when (kind) {
-                    SymbolKind.INTERFACE -> "接口"
-                    SymbolKind.ENUM -> "枚举"
-                    else -> "类"
+                    SymbolKind.INTERFACE -> "interface"
+                    SymbolKind.ENUM -> "enum"
+                    else -> "class"
                 }
                 label = "$prefix $name"
                 ownerSimple = named.containingClass?.name
@@ -252,7 +252,7 @@ object AgentContextCollector {
             }
             is PsiMethod -> {
                 kind = SymbolKind.METHOD
-                label = "方法 $name()"
+                label = "method $name()"
                 ownerSimple = named.containingClass?.name
                 ownerQualified = named.containingClass?.qualifiedName
             }
@@ -261,23 +261,23 @@ object AgentContextCollector {
                 ownerQualified = named.containingClass?.qualifiedName
                 if (named.hasModifierProperty(PsiModifier.STATIC) && named.hasModifierProperty(PsiModifier.FINAL)) {
                     kind = SymbolKind.CONSTANT
-                    label = "常量 $name"
+                    label = "constant $name"
                 } else {
                     kind = SymbolKind.FIELD
-                    label = "字段 $name"
+                    label = "field $name"
                 }
             }
             is PsiParameter -> {
                 kind = SymbolKind.PARAMETER
-                label = "参数 $name"
+                label = "parameter $name"
             }
             is PsiLocalVariable -> {
                 kind = SymbolKind.VARIABLE
-                label = "变量 $name"
+                label = "variable $name"
             }
             is PsiVariable -> {
                 kind = SymbolKind.VARIABLE
-                label = "变量 $name"
+                label = "variable $name"
             }
         }
         val range = try {

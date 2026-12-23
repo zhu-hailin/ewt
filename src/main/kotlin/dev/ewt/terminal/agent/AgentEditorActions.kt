@@ -111,7 +111,7 @@ private class AgentSendAction(private val task: AgentTask) : DumbAwareAction(tas
         val service = EmbeddedTerminalProjectService.getInstance(project)
         val target = service.resolveAgentTarget()
         if (target == null) {
-            val prompt = AgentPromptBuilder.build(task, snapshot, null)
+            val prompt = AgentPromptBuilder.build(task, snapshot)
             AgentPromptDispatcher.submitCopyFallback(
                 project,
                 prompt,
@@ -124,7 +124,7 @@ private class AgentSendAction(private val task: AgentTask) : DumbAwareAction(tas
             return
         }
 
-        val prompt = AgentPromptBuilder.build(task, snapshot, target.workingDirectory)
+        val prompt = AgentPromptBuilder.build(task, snapshot)
         val revealed = service.revealAgentSession(target)
         AgentPromptDispatcher.submit(project, target, prompt, task, revealed)
         log.info(
